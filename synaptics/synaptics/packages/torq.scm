@@ -406,11 +406,11 @@ output so the tree is complete.")
              ;; glibc headers; that leaks into the freestanding runtimes
              ;; try-compiles (riscv32/x86_64-none-elf) and breaks them.
              ;; Unset for the whole build (mirrors the validated scratch
-             ;; environment).
+             ;; environment).  CPATH (kernel headers) must stay for the
+             ;; host build.
              (for-each (lambda (v) (setenv v ""))
                        '("C_INCLUDE_PATH" "CPLUS_INCLUDE_PATH"
-                         "OBJC_INCLUDE_PATH" "OBJCPLUS_INCLUDE_PATH"
-                         "CPATH"))
+                         "OBJC_INCLUDE_PATH" "OBJCPLUS_INCLUDE_PATH"))
              (let* ((workdir (dirname (assoc-ref %outputs "out")))
                     (top (string-append workdir "/build"))
                     (src (string-append workdir "/src"))
