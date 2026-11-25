@@ -23,7 +23,7 @@ cmake -S src/third_party/iree/third_party/llvm-project/runtimes \
       -B rt-riscv -G Ninja \
       -DIREE_BUILD_DIR=/tmp/torq-build/build \
       -DCMAKE_TOOLCHAIN_FILE=/tmp/torq-build/src/scripts/toolchain.riscv.cmake \
-      -DLLVM_ENABLE_RUNTIMES=libc;compiler-rt \
+      -DLLVM_ENABLE_RUNTIMES=libc\;compiler-rt \
       -DLLVM_INCLUDE_DOCS=OFF \
       -DCOMPILER_RT_BAREMETAL_BUILD=ON \
       -DTEST_COMPILE_ONLY=ON \
