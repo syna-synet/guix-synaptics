@@ -48,16 +48,17 @@ are rebuilt from source (see recipe).
   `/tmp/countforms.scm` — F=<file> guile /tmp/countforms.scm → expect 24;
   /tmp/pcheck.scm is a prefix paren-bisection tool: N=<lines>
   FILE=<file> guile /tmp/pcheck.scm → k=depth).
-- **Scratch recipe validated through stages 1–3** (bundled clang/lld,
-  riscv32 + x86_64 freestanding runtimes, archives staged). **Stage 4
-  (full build, ~4712 ninja tasks) was running at last update** — started
-  ~04:35, expect 1–2 h. Then `install.sh` (draft; verify build-tree paths
-  first!) and the sanity checks.
-- **Next**: after scratch install validates → `guix time-machine -C
-  channels.scm -- build torq-compiler` (real sandbox build; watch:
-  llvm-project git-fetch ~2.3GB, stage 4, install phase). Then integrate
-  with the guix-zephyr agent (their synaptics-sr2xx-ws swaps my `release`
-  output for the two wheel packages).
+- **Scratch: stages 1–3 validated twice; stage 4 in progress** (full
+  IREE/torq build, ~8251 ninja tasks after the -Wno-c2y-extensions
+  reconfigure, started ~06:58, expect ~2 h). Log: /tmp/torq-build/
+  build.log + nohup-resume.log; history in build.log.failed-*.
+- **Next**: when build.log shows BUILD-DONE → run /tmp/torq-build/
+  install.sh (draft — verify build-tree paths!), sanity checks, port any
+  install fixes into the gexp 'install phase, then `guix time-machine -C
+  channels.scm -- build torq-compiler` (real sandbox build). Then
+  integrate with the guix-zephyr agent (their synaptics-sr2xx-ws swaps my
+  `release` output for the two wheel packages torq-{runtime,compiler}-
+  release in ../guix-zephyr/zephyr/zephyr/packages/torq.scm).
 
 ## Repo state (guix-synaptics) — COMMITTED (master; check `git log`)
 
@@ -120,6 +121,16 @@ must not be compiled. Same layout trick as ../guix-zephyr (`(directory
   through).
 - cmake configure of the runtimes sub-builds must NOT receive -j (only
   `cmake --build` takes -j).
+- **benchmark/clang-22**: google/benchmark unconditionally adds
+  -pedantic/-pedantic-errors and uses __COUNTER__ (a C2y extension) →
+  configure with `-DCMAKE_CXX_FLAGS=-Wno-c2y-extensions`. Adding it to an
+  existing build dir later dirties ALL objects (full rebuild) — set it at
+  first configure.
+- **TORQ tablegen race**: TorqHL sources include TorqHW's generated .inc
+  files but carry no target dependency on them; under -j12 the .inc is
+  missing → build all 14 `iree_target_torq_*Gen_target` tablegen targets
+  explicitly before the full build (build.sh stage 4a; gexp 'build phase
+  step 5).
 
 ## Pinned revisions (authoritative set)
 
@@ -241,7 +252,9 @@ simulator, with guix adaptations:
      rt-x86/compiler-rt/lib/generic/libclang_rt.builtins-x86_64.a
      (embedded as DATA by css_bootstrap BINARY_DESC +
      AttachX86CpuObjectsPass `.incbin`)
-   - stage 4: `cmake --build build -j12` (everything else).
+   - stage 4a: `cmake --build build --target <14 torq tablegen targets>`
+     (cross-dialect .inc race fix, see gotchas)
+   - stage 4b: `cmake --build build -j12` (everything else).
 4. **Install** (scripts/scratch/install.sh — draft; gexp 'install phase
    mirrors it; **VERIFY paths against the finished build tree first**):
    python trees (cp -rL; torq python files are cmake symlinks into the
@@ -334,10 +347,12 @@ simulator, with guix adaptations:
 ## Next steps (in order)
 
 1. **Watch stage 4** (`tail -f /tmp/torq-build/build.log`; done when
-   nohup-resume.log shows BUILD-ALL-DONE). Known risks: -Werror with
-   clang 22 on LLVM 22 sources (IREE CI uses clang — expect ok),
-   torch-mlir build inside IREE (large), python bindings stubgen,
-   css_bootstrap riscv kernel compile with the bundled clang.
+   build.log shows BUILD-DONE). Already cleared: -Wc2y-extensions
+   (benchmark), TORQ tablegen race, kernel headers (CPATH), x86_64
+   baremetal linker (gcc in shell), freestanding try-compiles (env
+   clean). Remaining risks: torch-mlir build inside IREE (large),
+   python bindings stubgen, css_bootstrap riscv kernel compile with
+   the bundled clang, late -Werror surprises.
 2. **Validate + fix the install step** against the finished build tree:
    run `/tmp/torq-build/install.sh`, then sanity:
    `release/iree/compiler/_mlir_libs/torq-compile --help`,
