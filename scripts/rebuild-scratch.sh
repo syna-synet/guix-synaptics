@@ -67,8 +67,11 @@ mkdir -p "$E/nanobind-src/ext"
 cp -a "$E/robin-map-src" "$E/nanobind-src/ext/robin_map"
 rm -rf "$E/nanobind-src/ext/robin_map/.git"
 
-# scratch recipe scripts (configure/build/install)
+# Apply the channel's source patches (same as the guix build's 'patch phase)
 SCRIPT_DIR=$(dirname "$0")
+patch -d "$B/src" -p1 < "$SCRIPT_DIR/synaptics/patches/torq-tools-link-order.patch"
+
+# scratch recipe scripts (configure/build/install)
 cp "$SCRIPT_DIR/scratch/configure.sh" "$SCRIPT_DIR/scratch/build.sh" \
    "$SCRIPT_DIR/scratch/install.sh" "$B/"
 chmod +x "$B"/configure.sh "$B"/build.sh "$B"/install.sh

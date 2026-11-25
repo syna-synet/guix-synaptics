@@ -97,7 +97,7 @@ cmake --build build --target \
   iree_target_torq_Transforms_Linalg_PassesIncGen_target \
   iree_target_torq_Transforms_TorqHL_PassesIncGen_target $J
 
-echo '===== stage 4b: full build'
+echo '===== stage 4: full build'
 cmake --build build $J
 echo BUILD-DONE
 " > build.log 2>&1
