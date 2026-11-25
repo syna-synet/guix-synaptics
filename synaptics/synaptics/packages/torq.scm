@@ -105,7 +105,9 @@
        (file-name (git-file-name name (git-version "2.3.1" "0" revision)))
        (sha256 (base32 hash-str))))
     (build-system source-tree-build-system)
-    (arguments '(#:subdir #f))
+    ;; Place the tree at the stable path /<name> (the build system
+    ;; otherwise names it after the store file name).
+    (arguments (list #:subdir name))
     (home-page url)
     (synopsis synopsis)
     (description synopsis)
@@ -126,6 +128,7 @@
                                    (git-version "2.3.1" "0" revision)))
          (sha256 (base32 "10fj6da0fwcfs1x3fvpnvasj3v0q5is3w3iq52ccmdmrqaff4k62"))))
       (build-system source-tree-build-system)
+      (arguments (list #:subdir "torq-llvm-project"))
       (home-page "https://github.com/iree-org/llvm-project")
       (synopsis "LLVM/MLIR fork used by the Synaptics IREE fork")
       (description "The iree-org/llvm-project checkout pinned by the
@@ -149,6 +152,7 @@ llvm-libc archives the TORQ compiler embeds.")
                                    (git-version "2.3.1" "0" revision)))
          (sha256 (base32 "1h180xfndgxwbz17hb0l5lhgmxh7mrjg6iwgwvw5dl5xhv5nq9yn"))))
       (build-system source-tree-build-system)
+      (arguments (list #:subdir "torq-iree"))
       (home-page "https://github.com/synaptics-torq/iree")
       (synopsis "Synaptics IREE fork (TORQ compiler/runtime core)")
       (description "Synaptics' fork of the IREE compiler/runtime, as
@@ -215,6 +219,7 @@ pinned by torq-compiler 2.3.1.")
          (sha256 (base32 "0cwzq12jmvki1a2fiqj4gw3xxnx40g9vgak99gn9qbkr7z2h78cq"))))
       (build-system source-tree-build-system)
       (inputs (list torq-robin-map))
+      (arguments (list #:subdir "torq-nanobind"))
       (home-page "https://github.com/wjakob/nanobind")
       (arguments
        (list

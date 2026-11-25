@@ -25,35 +25,43 @@
   #:use-module (guix packages)
   #:use-module (guix utils)
   #:use-module (guix build-system)
-  #:use-module ((guix build-system copy) #:prefix copy:)
-  #:use-module (srfi srfi-1)
   #:export (source-tree-build-system))
+
+(define* (source-tree-build name inputs
+                            #:key (outputs '("out")) (dst "/")
+                            #:allow-other-keys)
+  "Copy the SOURCE build input to DST beneath the 'out' output."
+  (let* ((src (assoc-ref inputs "source"))
+         (out (assoc-ref outputs "out")))
+    (mkdir-p (string-append out dst))
+    (copy-recursively src (string-append out dst))))
 
 (define* (lower name
                 #:key (subdir #f)
                 #:allow-other-keys
                 #:rest arguments)
   "Return a bag for NAME, copying the source tree to
-/<SUBDIR or NAME> in the output."
-  (define dst
-    (string-append "/" (or subdir name)))
-  (let ((args (strip-keyword-arguments '(#:subdir) arguments)))
-    (apply (@@ (guix build-system copy) lower)
-           name
-           (append (list #:install-plan (list (list "." dst))
-                         #:strip-binaries? #f
-                         #:patch-shebangs? #f
-                         #:validate-runpath? #f
-                         #:tests? #f)
-                   ;; The copy lower splices #:inputs, which defaults to #f
-                   ;; (and breaks the splice) when a package defines no
-                   ;; inputs; default it to an empty list.
-                   (if (memq #:inputs args)
-                       args
-                       (cons* #:inputs '() args))))))
+/<SUBDIR or NAME> in the output.  A plain name is used (not the store
+file name) so that consumers can refer to a stable path."
+  (define dst (string-append "/" (or subdir name)))
+  (let* ((args (strip-keyword-arguments '(#:subdir) arguments))
+         (source (assoc-ref args #:source))
+         (inputs (or (assoc-ref args #:inputs) '()))
+         (outputs (or (assoc-ref args #:outputs) '("out")))
+         (system (assoc-ref args #:system)))
+    (bag
+     (name name)
+     (system system)
+     (host-inputs (append (if source (list (cons "source" source)) '())
+                          inputs))
+     (outputs outputs)
+     (build source-tree-build)
+     (arguments (cons* #:dst dst args)))))
 
 (define source-tree-build-system
   (build-system
     (name 'source-tree)
     (description "Copy a fetched source tree into the output")
     (lower lower)))
+
+;;; source-tree.scm ends here
