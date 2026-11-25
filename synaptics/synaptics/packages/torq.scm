@@ -627,16 +627,18 @@ output so the tree is complete.")
                   (invoke cp "-rL" (string-append src "/python/torq/" pkg)
                           (string-append pydir "/torq/")))
                 '("lab" "gen_config"))
-               ;; The tensorflow integration python, if present in the
-               ;; build tree (the 2.3.1 wheels ship iree/tools/tf).
+               ;; The tensorflow integration python (the 2.3.1 wheels ship
+               ;; iree/tools/tf; it lives in the IREE source tree).
                (let ((tf
-                      (string-append iree
-                                     "/integrations/tensorflow/python_projects/iree_tf/iree/tools/tf")))
+                      (string-append src "/third_party/iree/integrations/tensorflow/python_projects/iree_tf/iree/tools/tf")))
                  (when (file-exists? tf)
                    (mkdir-p (string-append pydir "/iree/tools"))
                    (invoke cp "-rL" tf (string-append pydir "/iree/tools/"))))
-               (invoke cp (string-append src "/requirements.txt") release "/")
+               (invoke cp (string-append src "/requirements.txt") pydir "/")
                ;; --- tools ---
+               ;; The compiler tools (iree-compile, ..., torq-compile) all
+               ;; land in $IREE/tools/ in the build tree; torq-run-module
+               ;; in $TOP/runtime/tools/.
                (for-each
                 (lambda (t)
                   (when (file-exists? (string-append iree "/tools/" t))
@@ -647,15 +649,32 @@ output so the tree is complete.")
                   "iree-benchmark-executable" "iree-benchmark-module"
                   "iree-convert-parameters" "iree-cpuinfo"
                   "iree-create-parameters" "iree-dump-module"
-                  "iree-dump-parameters"))
-               (for-each
-                (lambda (t)
-                  (invoke cp (string-append top "/" t)
-                          (string-append out "/bin/")))
-                '("compiler/tools/torq-compile"
-                 "runtime/tools/torq-run-module"))
+                  "iree-dump-parameters" "torq-compile"))
+               (when (file-exists? (string-append top "/runtime/tools/torq-run-module"))
+                 (invoke cp (string-append top "/runtime/tools/torq-run-module")
+                         (string-append out "/bin/")))
                (invoke cp (string-append iree "/lib/libIREECompiler.so")
                        (string-append out "/lib/"))
+               ;; --- torq native-lib packaging (mirrors runtime/setup.py
+               ;;     wheel step: the build tree's python dirs lack the
+               ;;     tool binaries the wheel adds) ---
+               (mkdir-p (string-append pydir "/torq/_compiler_libs"))
+               (when (file-exists? (string-append iree "/tools/torq-compile"))
+                 (invoke cp (string-append iree "/tools/torq-compile")
+                         (string-append pydir "/torq/_compiler_libs/")))
+               (mkdir-p (string-append pydir "/torq/_runtime_libs"))
+               (invoke cp (string-append src "/runtime/bindings/python/torq/_runtime_libs/__init__.py")
+                         (string-append pydir "/torq/_runtime_libs/"))
+               (when (file-exists? (string-append top "/runtime/tools/torq-run-module"))
+                 (invoke cp (string-append top "/runtime/tools/torq-run-module")
+                         (string-append pydir "/torq/_runtime_libs/")))
+               ;; Drop build-tree __pycache__ byproducts (wheels don't ship
+               ;; them).
+               (for-each delete-file-recursively
+                 (find-files pydir
+                             (lambda (f s)
+                               (string=? (basename f) "__pycache__"))
+                             #:directories? #t))
                ;; --- release output (wheel contents layout) ---
                (invoke cp "-rL" (string-append pydir "/iree") release "/")
                (invoke cp "-rL" (string-append pydir "/torq") release "/")

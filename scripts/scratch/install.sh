@@ -25,23 +25,38 @@ cp -rL $IREE/runtime/bindings/python/torq/. $OUT/$PY/torq/
 mkdir -p $OUT/$PY/torq
 [ -d $SRC/python/torq/lab ] && cp -rL $SRC/python/torq/lab $OUT/$PY/torq/
 [ -d $SRC/python/torq/gen_config ] && cp -rL $SRC/python/torq/gen_config $OUT/$PY/torq/
-TF=$IREE/integrations/tensorflow/python_projects/iree_tf
-[ -d $TF/iree/tools/tf ] && mkdir -p $OUT/$PY/iree/tools && cp -rL $TF/iree/tools/tf $OUT/$PY/iree/tools/
+# The tf integration python ships in the wheel from the SOURCE tree
+# (the build tree only carries it when the tf integration was built).
+TF_SRC=$SRC/third_party/iree/integrations/tensorflow/python_projects/iree_tf
+if [ -d $TF_SRC/iree/tools/tf ]; then
+  mkdir -p $OUT/$PY/iree/tools
+  cp -rL $TF_SRC/iree/tools/tf $OUT/$PY/iree/tools/
+fi
 cp $SRC/requirements.txt $OUT/$PY/ 2>/dev/null || true
 
 # --- tools ----------------------------------------------------------------
+# Note: the compiler tools (iree-compile, ..., torq-compile) all land in
+# $IREE/tools/ in the build tree; torq-run-module in $TOP/runtime/tools/.
 for t in iree-compile iree-opt iree-link iree-lld iree-run-module \
          iree-c-embed-data iree-flatcc-cli iree-benchmark-executable \
          iree-benchmark-module iree-convert-parameters iree-cpuinfo \
-         iree-create-parameters iree-dump-module iree-dump-parameters; do
+         iree-create-parameters iree-dump-module iree-dump-parameters \
+         torq-compile; do
   if [ -f $IREE/tools/$t ]; then cp $IREE/tools/$t $OUT/bin/; fi
   if [ -f $IREE/compiler/bindings/python/iree/compiler/_mlir_libs/$t ]; then
     cp $IREE/compiler/bindings/python/iree/compiler/_mlir_libs/$t $OUT/bin/ 2>/dev/null || true
   fi
 done
-[ -f $SRC/build/compiler/tools/torq-compile ] && cp $SRC/build/compiler/tools/torq-compile $OUT/bin/
-[ -f $TOP/compiler/tools/torq-compile ] && cp $TOP/compiler/tools/torq-compile $OUT/bin/
 [ -f $TOP/runtime/tools/torq-run-module ] && cp $TOP/runtime/tools/torq-run-module $OUT/bin/
+
+# --- torq native-lib packaging (mirrors runtime/setup.py wheel step) ----
+# torq/_compiler_libs/torq-compile
+mkdir -p $OUT/$PY/torq/_compiler_libs
+cp $IREE/tools/torq-compile $OUT/$PY/torq/_compiler_libs/
+# torq/_runtime_libs/{__init__.py (from source), torq-run-module}
+mkdir -p $OUT/$PY/torq/_runtime_libs
+cp $SRC/runtime/bindings/python/torq/_runtime_libs/__init__.py $OUT/$PY/torq/_runtime_libs/
+cp $TOP/runtime/tools/torq-run-module $OUT/$PY/torq/_runtime_libs/
 
 # --- lib ------------------------------------------------------------------
 cp $IREE/lib/libIREECompiler.so $OUT/lib/
@@ -54,6 +69,8 @@ cp -r $OUT/$PY/torq $REL/
 for t in iree-compile iree-opt iree-link iree-lld torq-compile; do
   ln -sf ../compiler/_mlir_libs/$t $REL/iree/_runtime_libs/$t 2>/dev/null || true
 done
+
+find $OUT $REL -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 
 echo "=== out/bin:"; ls $OUT/bin
 echo "=== out/lib:"; ls -la $OUT/lib | head
