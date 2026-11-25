@@ -39,7 +39,7 @@
     (string-append "/" (or subdir name)))
   (apply (@@ (guix build-system copy) lower)
          name
-         (append `(#:install-plan '(("." ,dst))
+         (append `(#:install-plan (list (list "." dst))
                  #:strip-binaries? #f
                  #:patch-shebangs? #f
                  #:validate-runpath? #f
