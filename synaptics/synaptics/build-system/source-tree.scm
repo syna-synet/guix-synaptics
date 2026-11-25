@@ -24,40 +24,42 @@
 (define-module (synaptics build-system source-tree)
   #:use-module (guix packages)
   #:use-module (guix utils)
+  #:use-module (guix gexp)
   #:use-module (guix build-system)
   #:export (source-tree-build-system))
 
 (define* (source-tree-build name inputs
                             #:key (outputs '("out")) (dst "/")
                             #:allow-other-keys)
-  "Copy the SOURCE build input to DST beneath the 'out' output."
-  (let* ((src (assoc-ref inputs "source"))
-         (out (assoc-ref outputs "out")))
-    (mkdir-p (string-append out dst))
-    (copy-recursively src (string-append out dst))))
+  "Return a gexp that copies the SOURCE build input to DST beneath the
+'out' output."
+  (with-imported-modules '((guix build utils))
+    #~(begin
+        (use-modules (guix build utils))
+        #$(with-build-variables inputs outputs
+            #~(let* ((src (assoc-ref %build-inputs "source"))
+                     (out (assoc-ref %outputs "out")))
+                (mkdir-p (string-append out #$dst))
+                (copy-recursively src (string-append out #$dst))))))))
 
 (define* (lower name
                 #:key (subdir #f)
                 #:allow-other-keys
                 #:rest arguments)
   "Return a bag for NAME, copying the source tree to
-/<SUBDIR or NAME> in the output.  A plain name is used (not the store
-file name) so that consumers can refer to a stable path."
-  (define dst (string-append "/" (or subdir name)))
-  (let* ((args (strip-keyword-arguments '(#:subdir) arguments))
-         (source (assoc-ref args #:source))
-         (inputs (or (assoc-ref args #:inputs) '()))
-         (outputs (or (assoc-ref args #:outputs) '("out")))
-         (system (assoc-ref args #:system)))
+/<SUBDIR or NAME> in the output.  The plain package name (SUBDIR) is
+used so that consumers can refer to a stable path; the build system
+otherwise names bags after the store file name."
+  (let ((args (strip-keyword-arguments '(#:subdir) arguments)))
     (bag
      (name name)
-     (system system)
-     (host-inputs (append (if source (list (cons "source" source)) '())
-                          inputs))
-     (outputs outputs)
-     (modules '((guix build utils)))
+     (system (assoc-ref args #:system))
+     (host-inputs (append (let ((source (assoc-ref args #:source)))
+                            (if source (list (cons "source" source)) '()))
+                          (or (assoc-ref args #:inputs) '())))
+     (outputs (or (assoc-ref args #:outputs) '("out")))
      (build source-tree-build)
-     (arguments (cons* #:dst dst args)))))
+     (arguments (list #:dst (string-append "/" (or subdir name)))))))
 
 (define source-tree-build-system
   (build-system
