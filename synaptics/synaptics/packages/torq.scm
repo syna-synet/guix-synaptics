@@ -46,6 +46,7 @@
   #:use-module (synaptics build-system source-tree)
   #:use-module (gnu packages)
   #:use-module (gnu packages base)
+  #:use-module (gnu packages commencement)
   #:use-module (gnu packages autotools)
   #:use-module (gnu packages build-tools)
   #:use-module (gnu packages cmake)
