@@ -192,7 +192,7 @@ pinned by torq-compiler 2.3.1.")
                 "https://github.com/Tessil/robin-map" %robin-map-revision
                 "robin-map (nanobind's only submodule, header-only)"
                 "1h56b58d9jiqk1i47qw4cj9cnz9sij9j7nxg62m3pld2mn532j0y")))
-    (package (inherit pkg) (license license:mit))))
+    (package (inherit pkg) (license license:expat))))
 
 (define-public torq-nanobind
   (let ((revision %nanobind-revision))
@@ -234,7 +234,7 @@ pinned by torq-compiler 2.3.1.")
 FetchContent-pins for the compiler/runtime python bindings.  Its single
 submodule (robin-map) is provided by torq-robin-map and merged into the
 output so the tree is complete.")
-      (license license:mit))))
+      (license license:expat))))
 
 (define-public torq-libbacktrace
   (let ((pkg (source-tree-package "torq-libbacktrace"
