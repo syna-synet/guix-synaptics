@@ -228,7 +228,12 @@ pinned by torq-compiler 2.3.1.")
                        (nb (string-append out "/torq-nanobind"))
                        (rm (string-append (assoc-ref %build-inputs "torq-robin-map")
                                           "/torq-robin-map")))
-                  (delete-file-recursively (string-append nb "/ext"))
+                  ;; ext/ may not exist: the nanobind checkout's only
+                  ;; subdirectory (ext/robin_map, a submodule) is empty in a
+                  ;; non-recursive fetch and empty dirs don't survive the
+                  ;; copy to the store.
+                  (when (file-exists? (string-append nb "/ext"))
+                    (delete-file-recursively (string-append nb "/ext")))
                   (mkdir-p (string-append nb "/ext"))
                   (invoke (string-append (assoc-ref %build-inputs "coreutils")
                                          "/bin/cp")
