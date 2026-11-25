@@ -100,6 +100,7 @@
        (file-name (git-file-name name (git-version "2.3.1" "0" revision)))))
     (build-system source-tree-build-system)
     (arguments '(#:subdir #f))
+    (home-page url)
     (synopsis synopsis)
     (description synopsis)
     (license license:asl2.0)))
@@ -118,6 +119,7 @@
          (file-name (git-file-name "torq-llvm-project"
                                    (git-version "2.3.1" "0" revision)))))
       (build-system source-tree-build-system)
+      (home-page "https://github.com/iree-org/llvm-project")
       (synopsis "LLVM/MLIR fork used by the Synaptics IREE fork")
       (description "The iree-org/llvm-project checkout pinned by the
 Synaptics IREE fork.  Built inside the IREE tree; its runtimes/
@@ -139,6 +141,7 @@ llvm-libc archives the TORQ compiler embeds.")
          (file-name (git-file-name "torq-iree"
                                    (git-version "2.3.1" "0" revision)))))
       (build-system source-tree-build-system)
+      (home-page "https://github.com/synaptics-torq/iree")
       (synopsis "Synaptics IREE fork (TORQ compiler/runtime core)")
       (description "Synaptics' fork of the IREE compiler/runtime, as
 pinned by torq-compiler 2.3.1.")
@@ -197,6 +200,7 @@ pinned by torq-compiler 2.3.1.")
                                    (string-append version "-" (string-take revision 8))))))
       (build-system source-tree-build-system)
       (inputs (list torq-robin-map))
+      (home-page "https://github.com/wjakob/nanobind")
       (arguments
        (list
         #:phases
@@ -320,6 +324,7 @@ output so the tree is complete.")
          (replace 'configure
            (lambda #:key outputs (configure-flags '()) generator build-type
                            tests? #:allow-other-keys
+             (use-modules (guix build utils) (ice-9 rdelim))
              (let* ((workdir (dirname (assoc-ref outputs "out")))
                     (rpath-file (string-append workdir "/store-rpath.txt"))
                     (g++ (string-append (assoc-ref %build-inputs "gcc")
@@ -382,7 +387,7 @@ output so the tree is complete.")
                         #:tests? tests?)))))
          (replace 'build
            (lambda _
-             (use-modules (guix build utils))
+             (use-modules (guix build utils) (ice-9 rdelim))
              (let* ((workdir (dirname (assoc-ref %outputs "out")))
                     (top (string-append workdir "/build"))
                     (src (string-append workdir "/src"))
@@ -482,7 +487,8 @@ output so the tree is complete.")
              ;; Assemble the outputs from the build tree (mirrors the
              ;; 2.3.1 release wheel layouts, without the
              ;; cmodel/simulator artifacts).
-             (use-modules (guix build utils) (ice-9 ftw))
+             (use-modules (guix build utils) (ice-9 ftw)
+                          (ice-9 rdelim) (ice-9 strings))
              (let* ((out (assoc-ref %outputs "out"))
                     (release (assoc-ref %outputs "release"))
                     (workdir (dirname out))

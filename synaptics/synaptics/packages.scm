@@ -19,6 +19,7 @@
   #:use-module ((gnu packages) :prefix gnu:)
   #:use-module (guix diagnostics)
   #:use-module (guix i18n)
+  #:use-module (ice-9 vlist)
   #:use-module (srfi srfi-1)
 
   #:export (search-patch
