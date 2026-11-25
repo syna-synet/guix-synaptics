@@ -500,7 +500,28 @@ output so the tree is complete.")
                  (string-append workdir "/rt-riscv/libc/lib/libm.a")
                  (string-append workdir
                                 "/rt-x86/compiler-rt/lib/generic/libclang_rt.builtins-x86_64.a")))
-               ;; 5) Everything else.
+               ;; 5) The TORQ dialect tablegen targets have no target-level
+               ;;    dependency where one dialect's sources include
+               ;;    another's generated .inc files (e.g. TorqHL includes
+               ;;    TorqHWEnums.h.inc); under parallel builds that races.
+               ;;    Generate them all explicitly first.
+               (invoke "cmake" "--build" top "--target"
+                       "iree_target_torq_Codegen_PassesIncGen_target"
+                       "iree_target_torq_Conversions_LinalgToTorqHL_PassesIncGen_target"
+                       "iree_target_torq_Conversions_TorqHLToLinalg_PassesIncGen_target"
+                       "iree_target_torq_Conversions_TorqHLToTorqHW_PassesIncGen_target"
+                       "iree_target_torq_Conversions_TosaToLinalg_PassesIncGen_target"
+                       "iree_target_torq_Conversions_TosaToTorqHL_PassesIncGen_target"
+                       "iree_target_torq_Dialect_TorqHL_TorqHLAttrDefGen_target"
+                       "iree_target_torq_Dialect_TorqHL_TorqHLDialectGen_target"
+                       "iree_target_torq_Dialect_TorqHL_TorqHLOpsGen_target"
+                       "iree_target_torq_Dialect_TorqHW_TorqHWAttrDefGen_target"
+                       "iree_target_torq_Dialect_TorqHW_TorqHWDialectGen_target"
+                       "iree_target_torq_Dialect_TorqHW_TorqHWOpsGen_target"
+                       "iree_target_torq_Transforms_Linalg_PassesIncGen_target"
+                       "iree_target_torq_Transforms_TorqHL_PassesIncGen_target"
+                       j)
+               ;; 6) Everything else.
                (invoke "cmake" "--build" top j)
                #t)))
          (replace 'install
