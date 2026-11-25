@@ -1,0 +1,4 @@
+* NEW
+Packages for the Synaptics TORQ AI stack (torq-compiler and its IREE
+fork), built from source.  See the `synaptics' channel module
+(`(synaptics packages torq)').
