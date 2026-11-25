@@ -373,14 +373,14 @@ output so the tree is complete.")
                                  (string-append
                                   "-DCMAKE_SHARED_LINKER_FLAGS=\"-Wl,-rpath="
                                   rpath "\"")
-                                 ;; The guix `python' package is 3.11 in the
-                                 ;; pinned guix; the 2.3.1 wheels are cp312,
-                                 ;; so build the python bindings against
-                                 ;; python-3.12 explicitly.
+                                 ;; The guix `python' package (3.11 in the
+                                 ;; pinned guix) is the bindings target; its
+                                 ;; site-packages path is computed in the
+                                 ;; 'install phase.
                                  (string-append
                                   "-DPython3_EXECUTABLE="
                                   (string-append
-                                   (assoc-ref %build-inputs "python-3.12")
+                                   (assoc-ref %build-inputs "python")
                                    "/bin/python3"))
                                  ;; Pre-seed IREE's configure-time
                                  ;; FetchContent downloads from the
@@ -402,6 +402,15 @@ output so the tree is complete.")
          (replace 'build
            (lambda _
              (use-modules (guix build utils) (ice-9 rdelim))
+             ;; The gcc input exports *_INCLUDE_PATH pointing at the host
+             ;; glibc headers; that leaks into the freestanding runtimes
+             ;; try-compiles (riscv32/x86_64-none-elf) and breaks them.
+             ;; Unset for the whole build (mirrors the validated scratch
+             ;; environment).
+             (for-each (lambda (v) (setenv v ""))
+                       '("C_INCLUDE_PATH" "CPLUS_INCLUDE_PATH"
+                         "OBJC_INCLUDE_PATH" "OBJCPLUS_INCLUDE_PATH"
+                         "CPATH"))
              (let* ((workdir (dirname (assoc-ref %outputs "out")))
                     (top (string-append workdir "/build"))
                     (src (string-append workdir "/src"))
@@ -515,7 +524,17 @@ output so the tree is complete.")
                     (store-rpath (with-input-from-file
                                    (string-append workdir "/store-rpath.txt")
                                    read-line))
-                    (pydir (string-append out "/lib/python3.12/site-packages")))
+                    (python3 (string-append (assoc-ref %build-inputs "python")
+                                            "/bin/python3"))
+                    (python-version
+                     (let ((port (open-output-string)))
+                       (with-output-to-port port
+                         (lambda ()
+                           (invoke python3 "-c"
+                                   "import sys; print('.'.join(map(str, sys.version_info[:2])))")))
+                       (get-output-string port)))
+                    (pydir (string-append out "/lib/python"
+                                          python-version "/site-packages")))
                (define (python-tree build-dir)
                  (string-append build-dir "/bindings/python"))
                (define (copy-tree src dst)
@@ -634,7 +653,10 @@ output so the tree is complete.")
            binutils
            coreutils findutils
            linux-libre-headers  ; kernel headers for try_run probes
-           python-3.12 python-numpy  ; python bindings (cp312 wheels)
+           python python-pyyaml python-numpy  ; python bindings + PyYAML
+                                                  ; for the llvm-libc hdrgen
+                                                  ; codegen in the runtimes
+                                                  ; sub-builds
            patchelf))
     (inputs (list torq-iree
                   torq-llvm-project
