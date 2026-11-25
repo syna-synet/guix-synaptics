@@ -219,10 +219,10 @@ pinned by torq-compiler 2.3.1.")
          (sha256 (base32 "0cwzq12jmvki1a2fiqj4gw3xxnx40g9vgak99gn9qbkr7z2h78cq"))))
       (build-system source-tree-build-system)
       (inputs (list torq-robin-map))
-      (arguments (list #:subdir "torq-nanobind"))
       (home-page "https://github.com/wjakob/nanobind")
       (arguments
        (list
+        #:subdir "torq-nanobind"
         #:phases
         #~(modify-phases %standard-phases
             (add-after 'install 'place-robin-map
