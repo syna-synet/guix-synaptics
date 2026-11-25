@@ -63,8 +63,15 @@ rm -f "$B/src/third_party/torq-hw/cm/x86_64-Linux/libtorq_cm.a" \
 
 # nanobind's one submodule (header-only robin-map)
 rm -rf "$E/nanobind-src/ext"
+mkdir -p "$E/nanobind-src/ext"
 cp -a "$E/robin-map-src" "$E/nanobind-src/ext/robin_map"
 rm -rf "$E/nanobind-src/ext/robin_map/.git"
+
+# scratch recipe scripts (configure/build/install)
+SCRIPT_DIR=$(dirname "$0")
+cp "$SCRIPT_DIR/scratch/configure.sh" "$SCRIPT_DIR/scratch/build.sh" \
+   "$SCRIPT_DIR/scratch/install.sh" "$B/"
+chmod +x "$B"/configure.sh "$B"/build.sh "$B"/install.sh
 
 echo "scratch tree ready."
 echo "next: $B/configure.sh  (already copied from scripts/scratch/) "
