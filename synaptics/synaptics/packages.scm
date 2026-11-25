@@ -26,14 +26,6 @@
             search-patches
             %patch-path))
 
-(define (search-patch file-name)
-  (or (search-path (%patch-path) file-name)
-      (error (formatted-message (G_ "~a: patch not found")
-                                file-name))))
-
-(define-syntax-rule (search-patches file-name ...)
-  (list (search-patch file-name) ...))
-
 (define %channel-root
   (find (lambda (path)
           (file-exists? (string-append path "/synaptics/packages.scm")))
@@ -41,5 +33,22 @@
 
 (define %patch-path
   (make-parameter
-   (cons (string-append %channel-root "/patches")
+   (cons (string-append (or %channel-root "/nonexistent-synaptics-channel")
+                        "/patches")
          (gnu:%patch-path))))
+
+(define (search-patch file-name)
+  (or (search-path (%patch-path) file-name)
+      (begin
+        (display (string-append
+                  "synaptics search-patch: " file-name
+                  " not found; channel-root="
+                  (object->string %channel-root) "\n"))
+        (for-each (lambda (p)
+                    (display (string-append "  load-path: " p "\n")))
+                  %load-path)
+        (error (formatted-message (G_ "~a: patch not found")
+                                  file-name)))))
+
+(define-syntax-rule (search-patches file-name ...)
+  (list (search-patch file-name) ...))
