@@ -48,17 +48,28 @@ are rebuilt from source (see recipe).
   `/tmp/countforms.scm` — F=<file> guile /tmp/countforms.scm → expect 24;
   /tmp/pcheck.scm is a prefix paren-bisection tool: N=<lines>
   FILE=<file> guile /tmp/pcheck.scm → k=depth).
-- **Scratch: stages 1–3 validated twice; stage 4 in progress** (full
-  IREE/torq build, ~8251 ninja tasks after the -Wno-c2y-extensions
-  reconfigure, started ~06:58, expect ~2 h). Log: /tmp/torq-build/
-  build.log + nohup-resume.log; history in build.log.failed-*.
-- **Next**: when build.log shows BUILD-DONE → run /tmp/torq-build/
-  install.sh (draft — verify build-tree paths!), sanity checks, port any
-  install fixes into the gexp 'install phase, then `guix time-machine -C
-  channels.scm -- build torq-compiler` (real sandbox build). Then
-  integrate with the guix-zephyr agent (their synaptics-sr2xx-ws swaps my
-  `release` output for the two wheel packages torq-{runtime,compiler}-
-  release in ../guix-zephyr/zephyr/zephyr/packages/torq.scm).
+- **SCRATCH RECIPE FULLY VALIDATED** (2026-11-25 ~11:00): configure →
+  staged build (4 stages) → install → sanity all pass:
+  - `release/iree/compiler/_mlir_libs/torq-compile --help` runs.
+  - `PYTHONPATH=release python3 -c "import iree.compiler, iree.runtime,
+    torq.compiler, torq.runtime"` → OK (needs numpy + ml_dtypes at run
+    time; those are requirements.txt deps, not build deps).
+  - release/ file list == wheel contents, minus the intentionally
+    excluded libcoralnpu_simulator_mpact.so (cmodel) and
+    iree/runtime/_package_test.py, plus the 5 firmware symlinks,
+    requirements.txt and one extra build artifact
+    (iree/compiler/_mlir_libs/torq_compile_python_tool).
+  - out/bin has all 16 tools (15 iree-* + torq-compile; torq-run-module
+    from build/runtime/tools/).
+  The gexp 'install phase mirrors the validated install.sh (sync them
+  when changing either!).
+- **Next**: `guix time-machine -C channels.scm -- build torq-compiler`
+  (the real sandbox build: 11 git-fetches [~5GB incl. llvm-project
+  2.3GB], patch-and-repack of the torq-compiler source, full build in
+  the sandbox, install). Then integration with the guix-zephyr agent
+  (their synaptics-sr2xx-ws swaps my `release` output for the two wheel
+  packages torq-{runtime,compiler}-release in
+  ../guix-zephyr/zephyr/zephyr/packages/torq.scm).
 
 ## Repo state (guix-synaptics) — COMMITTED (master; check `git log`)
 

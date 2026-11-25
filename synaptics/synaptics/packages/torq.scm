@@ -408,6 +408,13 @@ output so the tree is complete.")
          (replace 'build
            (lambda _
              (use-modules (guix build utils) (ice-9 rdelim))
+             ;; set-paths does not export input include dirs (in this guix);
+             ;; the host build needs the kernel headers (glibc's sched.h
+             ;; includes <linux/types.h>).
+             (setenv "CPATH"
+                     (string-append (assoc-ref %build-inputs
+                                               "linux-libre-headers")
+                                    "/include"))
              ;; The gcc input exports *_INCLUDE_PATH pointing at the host
              ;; glibc headers; that leaks into the freestanding runtimes
              ;; try-compiles (riscv32/x86_64-none-elf) and breaks them.
