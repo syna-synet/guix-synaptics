@@ -55,6 +55,7 @@ file name) so that consumers can refer to a stable path."
      (host-inputs (append (if source (list (cons "source" source)) '())
                           inputs))
      (outputs outputs)
+     (modules '((guix build utils)))
      (build source-tree-build)
      (arguments (cons* #:dst dst args)))))
 
