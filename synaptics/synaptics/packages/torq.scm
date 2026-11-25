@@ -285,6 +285,10 @@ output so the tree is complete.")
        "-DIREE_BUILD_PYTHON_BINDINGS=ON"
        "-DIREE_BUILD_TESTS=OFF"
        "-DIREE_BUILD_SAMPLES=OFF"
+       ;; google/benchmark unconditionally adds -pedantic-errors and uses
+       ;; __COUNTER__ (a C2y extension clang 22 warns about); silence just
+       ;; that warning.
+       "-DCMAKE_CXX_FLAGS=-Wno-c2y-extensions"
        ;; No cmodel/simulator: do not build the torq_rt_cm cmodel tool or
        ;; link the (prebuilt) coralnpu-mpact simulator.
        "-DTORQ_ENABLE_SIMULATOR=OFF"

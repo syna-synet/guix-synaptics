@@ -28,6 +28,7 @@ cmake -S src -B build -G Ninja \
   -DIREE_BUILD_PYTHON_BINDINGS=ON \
   -DIREE_BUILD_TESTS=OFF \
   -DIREE_BUILD_SAMPLES=OFF \
+  -DCMAKE_CXX_FLAGS=-Wno-c2y-extensions \
   -DTORQ_ENABLE_SIMULATOR=OFF \
   -DTORQ_ENABLE_AWS_FPGA=OFF \
   -DPython3_EXECUTABLE="$(which python3)" \
