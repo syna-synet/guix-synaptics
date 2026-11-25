@@ -87,7 +87,7 @@
 
 ;; --- Non-recursive source trees (sub-repo providers) ------------------
 
-(define (source-tree-package name url revision synopsis)
+(define (source-tree-package name url revision synopsis hash-str)
   (package
     (name name)
     (version (git-version "2.3.1" "0" revision))
@@ -97,7 +97,8 @@
        (uri (git-reference
              (url url)
              (commit revision)))
-       (file-name (git-file-name name (git-version "2.3.1" "0" revision)))))
+       (file-name (git-file-name name (git-version "2.3.1" "0" revision)))
+       (sha256 (base32 hash-str))))
     (build-system source-tree-build-system)
     (arguments '(#:subdir #f))
     (home-page url)
@@ -117,7 +118,8 @@
                (url "https://github.com/iree-org/llvm-project")
                (commit revision)))
          (file-name (git-file-name "torq-llvm-project"
-                                   (git-version "2.3.1" "0" revision)))))
+                                   (git-version "2.3.1" "0" revision)))
+         (sha256 (base32 "1s531iqjfgxvcx0smwsf2yy3lrbhkj260q5rz8j0hk00dp0cd37f"))))
       (build-system source-tree-build-system)
       (home-page "https://github.com/iree-org/llvm-project")
       (synopsis "LLVM/MLIR fork used by the Synaptics IREE fork")
@@ -139,7 +141,8 @@ llvm-libc archives the TORQ compiler embeds.")
                (url "https://github.com/synaptics-torq/iree")
                (commit revision)))
          (file-name (git-file-name "torq-iree"
-                                   (git-version "2.3.1" "0" revision)))))
+                                   (git-version "2.3.1" "0" revision)))
+         (sha256 (base32 "1h180xfndgxwbz17hb0l5lhgmxh7mrjg6iwgwvw5dl5xhv5nq9yn"))))
       (build-system source-tree-build-system)
       (home-page "https://github.com/synaptics-torq/iree")
       (synopsis "Synaptics IREE fork (TORQ compiler/runtime core)")
@@ -151,27 +154,32 @@ pinned by torq-compiler 2.3.1.")
 (define-public torq-torch-mlir
   (source-tree-package "torq-torch-mlir"
     "https://github.com/iree-org/torch-mlir" %torch-mlir-revision
-    "torch-mlir (iree-org fork) for the IREE Torch input dialect"))
+    "torch-mlir (iree-org fork) for the IREE Torch input dialect"
+    "15sc47ikqgfnwk7djci7mr9847dpabwng8vmllh5m0alnbryi73z"))
 
 (define-public torq-stablehlo
   (source-tree-package "torq-stablehlo"
     "https://github.com/iree-org/stablehlo" %stablehlo-revision
-    "StableHLO (iree-org fork) for the IREE StableHLO input dialect"))
+    "StableHLO (iree-org fork) for the IREE StableHLO input dialect"
+    "0lnhiilcr1kkcq9k0dazngn2q6w3yj201ll5gld3331gkq1kv5za"))
 
 (define-public torq-flatcc
   (source-tree-package "torq-flatcc"
     "https://github.com/dvidelabs/flatcc" %flatcc-revision
-    "flatcc FlatBuffers C compiler/runtime for IREE module parsing"))
+    "flatcc FlatBuffers C compiler/runtime for IREE module parsing"
+    "05lh6d0mz456j6bvphqg95xsy0c4mr0l2w33zr2rn3aqyd77srms"))
 
 (define-public torq-benchmark
   (source-tree-package "torq-benchmark"
     "https://github.com/google/benchmark" %benchmark-revision
-    "google/benchmark for IREE runtime benchmarks"))
+    "google/benchmark for IREE runtime benchmarks"
+    "1f1hm7cyb5zs8r8395c64yla18ic0wgcmamis7vc2ln0547w3zkp"))
 
 (define-public torq-googletest
   (let ((pkg (source-tree-package "torq-googletest"
                 "https://github.com/google/googletest" %googletest-revision
-                "google/googletest (referenced by the IREE build tree)")))
+                "google/googletest (referenced by the IREE build tree)"
+                "0qc2ap9d8mnw052fm2nmg1m21fh7jjjkjlgyjbigm0ws9vh8aizj")))
     (package (inherit pkg) (license license:bsd-3))))
 
 ;; --- Configure-time FetchContent pins, pre-seeded from source ----------
@@ -182,7 +190,8 @@ pinned by torq-compiler 2.3.1.")
 (define-public torq-robin-map
   (let ((pkg (source-tree-package "torq-robin-map"
                 "https://github.com/Tessil/robin-map" %robin-map-revision
-                "robin-map (nanobind's only submodule, header-only)")))
+                "robin-map (nanobind's only submodule, header-only)"
+                "1h56b58d9jiqk1i47qw4cj9cnz9sij9j7nxg62m3pld2mn532j0y")))
     (package (inherit pkg) (license license:mit))))
 
 (define-public torq-nanobind
@@ -197,7 +206,8 @@ pinned by torq-compiler 2.3.1.")
                (url "https://github.com/wjakob/nanobind")
                (commit revision)))
          (file-name (git-file-name "torq-nanobind"
-                                   (string-append version "-" (string-take revision 8))))))
+                                   (string-append version "-" (string-take revision 8))))
+         (sha256 (base32 "0cwzq12jmvki1a2fiqj4gw3xxnx40g9vgak99gn9qbkr7z2h78cq"))))
       (build-system source-tree-build-system)
       (inputs (list torq-robin-map))
       (home-page "https://github.com/wjakob/nanobind")
@@ -229,7 +239,8 @@ output so the tree is complete.")
 (define-public torq-libbacktrace
   (let ((pkg (source-tree-package "torq-libbacktrace"
                 "https://github.com/ianlancetaylor/libbacktrace" %libbacktrace-revision
-                "libbacktrace (IREE's FetchContent pin for stack traces)")))
+                "libbacktrace (IREE's FetchContent pin for stack traces)"
+                "1vnir7n6jqaiq10rihf16n6qw9ph0dwkrdyyb1p3wb9n303gfbdy")))
     (package (inherit pkg) (license license:bsd-3))))
 
 ;; --- The TORQ compiler/runtime host build ------------------------------
@@ -245,7 +256,8 @@ output so the tree is complete.")
        (uri (git-reference
              (url "https://github.com/synaptics-torq/torq-compiler")
              (commit %torq-compiler-revision)))
-       (file-name (git-file-name name version))))
+       (file-name (git-file-name name version))
+       (sha256 (base32 "1xc4fkxrlf5fkarxg30q0l6kxrs2v0rdjizxikl7w4ki8hbwk5jb"))))
     (build-system cmake-build-system)
     (arguments
      (list
@@ -436,7 +448,6 @@ output so the tree is complete.")
                       "-DLLVM_LIBC_FULL_BUILD=ON"
                       "-DLIBC_CONF_THREAD_MODE=LIBC_THREAD_MODE_SINGLE"
                       "-DLIBC_TARGET_TRIPLE=riscv32-none-elf"
-                      j
                       rpath-flags)
                (invoke "cmake" "--build"
                        (string-append workdir "/rt-riscv") j)
@@ -462,7 +473,6 @@ output so the tree is complete.")
                       "-DCOMPILER_RT_BUILD_PROFILE=OFF"
                       "-DCOMPILER_RT_BUILD_MEMPROF=OFF"
                       "-DCOMPILER_RT_BUILD_ORC=OFF"
-                      j
                       rpath-flags)
                (invoke "cmake" "--build" (string-append workdir "/rt-x86") j)
                ;; 4) Stage the archives where the build expects them
