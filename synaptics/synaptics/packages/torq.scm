@@ -124,7 +124,7 @@
                (commit revision)))
          (file-name (git-file-name "torq-llvm-project"
                                    (git-version "2.3.1" "0" revision)))
-         (sha256 (base32 "1s531iqjfgxvcx0smwsf2yy3lrbhkj260q5rz8j0hk00dp0cd37f"))))
+         (sha256 (base32 "10fj6da0fwcfs1x3fvpnvasj3v0q5is3w3iq52ccmdmrqaff4k62"))))
       (build-system source-tree-build-system)
       (home-page "https://github.com/iree-org/llvm-project")
       (synopsis "LLVM/MLIR fork used by the Synaptics IREE fork")
