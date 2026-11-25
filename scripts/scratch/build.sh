@@ -80,7 +80,24 @@ cp rt-riscv/libc/lib/libm.a src/third_party/runtimes-prebuilt/
 cp rt-x86/compiler-rt/lib/generic/libclang_rt.builtins-x86_64.a src/third_party/runtimes-prebuilt/
 ls -la src/third_party/runtimes-prebuilt/
 
-echo '===== stage 4: full build'
+echo '===== stage 4a: torq tablegen pre-pass (race fix)'
+cmake --build build --target \
+  iree_target_torq_Codegen_PassesIncGen_target \
+  iree_target_torq_Conversions_LinalgToTorqHL_PassesIncGen_target \
+  iree_target_torq_Conversions_TorqHLToLinalg_PassesIncGen_target \
+  iree_target_torq_Conversions_TorqHLToTorqHW_PassesIncGen_target \
+  iree_target_torq_Conversions_TosaToLinalg_PassesIncGen_target \
+  iree_target_torq_Conversions_TosaToTorqHL_PassesIncGen_target \
+  iree_target_torq_Dialect_TorqHL_TorqHLAttrDefGen_target \
+  iree_target_torq_Dialect_TorqHL_TorqHLDialectGen_target \
+  iree_target_torq_Dialect_TorqHL_TorqHLOpsGen_target \
+  iree_target_torq_Dialect_TorqHW_TorqHWAttrDefGen_target \
+  iree_target_torq_Dialect_TorqHW_TorqHWDialectGen_target \
+  iree_target_torq_Dialect_TorqHW_TorqHWOpsGen_target \
+  iree_target_torq_Transforms_Linalg_PassesIncGen_target \
+  iree_target_torq_Transforms_TorqHL_PassesIncGen_target $J
+
+echo '===== stage 4b: full build'
 cmake --build build $J
 echo BUILD-DONE
 " > build.log 2>&1
