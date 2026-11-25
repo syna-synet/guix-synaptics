@@ -1,0 +1,32 @@
+diff --git a/compiler/tools/CMakeLists.txt b/compiler/tools/CMakeLists.txt
+index f9420ac..618bd90 100644
+--- a/compiler/tools/CMakeLists.txt
++++ b/compiler/tools/CMakeLists.txt
+@@ -9,9 +9,12 @@ iree_cc_binary(
+         MLIRSupport
+         iree::compiler::Tools::init_passes_and_dialects
+         iree::compiler::bindings::c::headers
+-        iree::target::torq::Utils
+         iree::target::torq::Dialect::TorqHL::Dialect
+         iree::target::torq::Dialect::TorqHW::Dialect
++        # Utils must come after the dialects: GNU ld's single pass cannot
++        # resolve the dialects' references to Utils when Utils is linked
++        # first (torq-mlir-query / torq-mlir-lsp-server).
++        iree::target::torq::Utils
+         MLIRTosaDialect
+         iree::compiler::plugins::input::Torch::torch-mlir::TorchConversionDialectIR
+         iree::compiler::plugins::input::Torch::torch-mlir::TorchDialectIR
+@@ -30,9 +33,12 @@ iree_cc_binary(
+         MLIRSupport
+         iree::compiler::Tools::init_passes_and_dialects
+         iree::compiler::bindings::c::headers
+-        iree::target::torq::Utils
+         iree::target::torq::Dialect::TorqHL::Dialect
+         iree::target::torq::Dialect::TorqHW::Dialect
++        # Utils must come after the dialects: GNU ld's single pass cannot
++        # resolve the dialects' references to Utils when Utils is linked
++        # first (torq-mlir-query / torq-mlir-lsp-server).
++        iree::target::torq::Utils
+         MLIRTosaDialect
+         iree::compiler::plugins::input::Torch::torch-mlir::TorchConversionDialectIR
+         iree::compiler::plugins::input::Torch::torch-mlir::TorchDialectIR

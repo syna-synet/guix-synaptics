@@ -44,6 +44,7 @@
   #:use-module (guix git-download)
   #:use-module (guix build-system cmake)
   #:use-module (synaptics build-system source-tree)
+  #:use-module (synaptics packages)
   #:use-module (gnu packages)
   #:use-module (gnu packages base)
   #:use-module (gnu packages gcc)
@@ -259,7 +260,8 @@ output so the tree is complete.")
              (url "https://github.com/synaptics-torq/torq-compiler")
              (commit %torq-compiler-revision)))
        (file-name (git-file-name name version))
-       (sha256 (base32 "1xc4fkxrlf5fkarxg30q0l6kxrs2v0rdjizxikl7w4ki8hbwk5jb"))))
+       (sha256 (base32 "1xc4fkxrlf5fkarxg30q0l6kxrs2v0rdjizxikl7w4ki8hbwk5jb"))
+       (patches (search-patches "torq-tools-link-order.patch"))))
     (build-system cmake-build-system)
     (arguments
      (list
@@ -525,7 +527,9 @@ output so the tree is complete.")
                        "iree_target_torq_Transforms_Linalg_PassesIncGen_target"
                        "iree_target_torq_Transforms_TorqHL_PassesIncGen_target"
                        j)
-               ;; 6) Everything else.
+               ;; 6) Everything else.  (The torq-tools-link-order.patch
+               ;;    source patch fixes the torq-mlir-{query,lsp-server}
+               ;;    static-link archive ordering, so a plain build works.)
                (invoke "cmake" "--build" top j)
                #t)))
          (replace 'install
