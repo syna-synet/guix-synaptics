@@ -37,7 +37,7 @@
 ;;; along with GNU Guix.  If not, see <http://www.gnu.org/licenses/>.
 
 (define-module (synaptics packages torq)
-  #:use-module ((gnu licenses) :prefix license:)
+  #:use-module ((guix licenses) :prefix license:)
   #:use-module (guix packages)
   #:use-module (guix gexp)
   #:use-module (guix utils)
