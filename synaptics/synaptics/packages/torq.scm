@@ -44,7 +44,6 @@
   #:use-module (guix git-download)
   #:use-module (guix build-system cmake)
   #:use-module (synaptics build-system source-tree)
-  #:use-module (synaptics packages)
   #:use-module (gnu packages)
   #:use-module (gnu packages base)
   #:use-module (gnu packages gcc)
@@ -57,6 +56,9 @@
   #:use-module (gnu packages ninja)
   #:use-module (gnu packages python)
   #:use-module (gnu packages python-xyz)
+  ;; LAST: its un-prefixed search-patch would otherwise be shadowed by
+  ;; (gnu packages)' own search-patch (same error message!).
+  #:use-module (synaptics packages)
   #:export (torq-llvm-project
             torq-torch-mlir
             torq-stablehlo
