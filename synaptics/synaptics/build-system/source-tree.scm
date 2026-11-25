@@ -37,14 +37,20 @@
 /<SUBDIR or NAME> in the output."
   (define dst
     (string-append "/" (or subdir name)))
-  (apply (@@ (guix build-system copy) lower)
-         name
-         (append `(#:install-plan (list (list "." dst))
-                 #:strip-binaries? #f
-                 #:patch-shebangs? #f
-                 #:validate-runpath? #f
-                 #:tests? #f)
-                 (strip-keyword-arguments '(#:subdir) arguments))))
+  (let ((args (strip-keyword-arguments '(#:subdir) arguments)))
+    (apply (@@ (guix build-system copy) lower)
+           name
+           (append (list #:install-plan (list (list "." dst))
+                         #:strip-binaries? #f
+                         #:patch-shebangs? #f
+                         #:validate-runpath? #f
+                         #:tests? #f)
+                   ;; The copy lower splices #:inputs, which defaults to #f
+                   ;; (and breaks the splice) when a package defines no
+                   ;; inputs; default it to an empty list.
+                   (if (memq #:inputs args)
+                       args
+                       (cons* #:inputs '() args))))))
 
 (define source-tree-build-system
   (build-system
