@@ -39,6 +39,32 @@ cmodel (libtorq_cm.a), coralnpu-mpact simulator, and the LFS-tracked
 freestanding compiler-rt/llvm-libc archives the compiler *embeds as data*
 are rebuilt from source (see recipe).
 
+## Session 2 (2026-11-25) outcomes
+
+- **The real guix build is RUNNING** (`/tmp/torq-guix-build.log`,
+  launched ~14:4x via `guix time-machine -C channels.scm -- build
+  torq-compiler`; git-fetching the 11 sources, then the full sandbox
+  build — expect hours). NOTE: sandbox host compiler is **clang-13**
+  (pinned guix `clang`), not the scratch's clang 22; python = 3.11,
+  numpy 1.26.4; cmake 4.1.3 (same as scratch).
+- **Dry-run (`build -n`) of torq-compiler passed** → lowering works,
+  the origin patch resolves.
+- Big bug fixed late in the session: `(gnu packages)` exports its own
+  `search-patch` with the *identical* error message; import order in
+  torq.scm let gnu's shadow ours → "patch not found" with no trace of
+  our channel search. Fixed by importing (synaptics packages) LAST.
+- dev-tool link-order bug (torq-mlir-{query,lsp-server}) fixed by
+  source patch (synaptics/patches/torq-tools-link-order.patch) applied
+  at fetch time (this guix applies origin patches in origin->derivation
+  via patch-and-repack; there is NO 'patch/'prepare build phase!).
+  Root-cause details: GNU ld single-pass archive ordering + ninja
+  "deps are missing" loop (failed link never produces the depfile the
+  edge declares, so the edge re-runs the broken link forever).
+- Workflow wrapper: `scripts/tm.sh <time-machine args>` — clears the
+  stale file:// checkout cache first (update-cached-checkout skips the
+  fetch when origin/HEAD exists → builds used old commits twice today).
+  **Use scripts/tm.sh for all time-machine invocations from now on.**
+
 ## STATUS (2026-11-25)
 
 - **`guix time-machine -C channels.scm -- describe` WORKS** (channel builds:
