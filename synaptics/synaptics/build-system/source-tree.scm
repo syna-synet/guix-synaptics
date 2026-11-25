@@ -23,6 +23,7 @@
 
 (define-module (synaptics build-system source-tree)
   #:use-module (guix packages)
+  #:use-module (guix utils)
   #:use-module (guix build-system)
   #:use-module ((guix build-system copy) #:prefix copy:)
   #:use-module (srfi srfi-1)
