@@ -8,6 +8,11 @@ set -e
 cd /tmp/torq-build
 J=-j12
 RP=$(cat store-rpath.txt)
+# The sandbox build gets kernel headers via the linux-libre-headers input's
+# search paths; the guix shell does not export them, so set CPATH in the
+# outer environment (guix shell passes it through).
+KHDR=$(ls -d /gnu/store/*linux-libre-headers*/include | head -1)
+export CPATH="$KHDR"
 
 guix shell cmake ninja clang lld binutils coreutils findutils diffutils gawk gcc python python-pyyaml python-nanobind patchelf file python-numpy linux-libre-headers \
 -- sh -c "
@@ -15,9 +20,10 @@ set -e
 cd /tmp/torq-build
 # The gcc package exports *_INCLUDE_PATH at the host glibc headers; that
 # leaks into the freestanding runtimes try-compiles (riscv32 /
-# x86_64-none-elf) and breaks them.  Unset for the whole run (the
-# top-level build was configured in an env without them).
-unset C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH CPATH
+# x86_64-none-elf) and breaks them.  Unset for the whole run.  CPATH
+# (kernel headers, from linux-libre-headers) must stay for the host build.
+unset C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH
+echo "CPATH=[\$CPATH]"
 echo '===== stage 1: bundled clang/lld'
 cmake --build build --target clang lld $J
 [ -e build/third_party/iree/llvm-project/bin/ld.lld ] || ln -s lld build/third_party/iree/llvm-project/bin/ld.lld
