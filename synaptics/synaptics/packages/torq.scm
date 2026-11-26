@@ -310,7 +310,11 @@
                                         "/bin/g++"))
                     (readelf (string-append (assoc-ref %build-inputs
                                                        "binutils")
-                                            "/bin/readelf")))
+                                            "/bin/readelf"))
+                    ;; The default phase, from the phase list (the build
+                    ;; system does not export it by name).
+                    (default-configure (assoc-ref %standard-phases
+                                                  'configure)))
                ;; The clang driver (unlike guix's wrapped g++ driver) does
                ;; not inject store rpaths; probe one with g++ and pass it
                ;; to every link so try_run probes and built tools can
@@ -324,7 +328,7 @@
                         " 's/.*\\(RUNPATH\\|RPATH\\).*\\[\\(.*\\)\\].*/\\2/p'"
                         " > " rpath-file))
                (let ((rpath (with-input-from-file rpath-file read-line)))
-                 (apply configure
+                 (apply default-configure
                         #:outputs outputs
                         #:configure-flags
                         (append configure-flags
