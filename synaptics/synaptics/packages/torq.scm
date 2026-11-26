@@ -220,6 +220,12 @@
                                       "/bin/cp")
                        "-a" (assoc-ref %build-inputs "source") "src")
                (chdir "src")
+               ;; cp -a from the read-only store preserves read-only modes;
+               ;; the build writes into this tree, so make it writable
+               ;; (the standard gnu 'unpack does the same).
+               (for-each (lambda (f)
+                           (false-if-exception (make-file-writable f)))
+                         (find-files "." #:directories? #t))
                #t)))
          (add-after 'unpack 'prepare
            (lambda _
@@ -266,6 +272,12 @@
                (mkdir-p "third_party/runtimes-prebuilt")
                (for-each delete-file
                  (find-files "third_party/torq-hw/cm" "libtorq_cm\\.a$"))
+               ;; The sub-repo checkouts come from the read-only store; the
+               ;; build writes into them (e.g. runtimes-prebuilt), so make
+               ;; the whole tree writable.
+               (for-each (lambda (f)
+                           (false-if-exception (make-file-writable f)))
+                         (find-files "." #:directories? #t))
                #t)))
          (replace 'configure
            (lambda* (#:key outputs (configure-flags '()) generator build-type
