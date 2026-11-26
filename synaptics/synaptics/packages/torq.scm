@@ -212,7 +212,7 @@
              ;; into the output, bloating it with the 2+ GiB source
              ;; tree).
              (let* ((out (assoc-ref %outputs "out"))
-                    (workdir (dirname out)))
+                    (workdir (getenv "NIX_BUILD_TOP")))
                (chdir workdir)
                (when (file-exists? "src")
                  (delete-file-recursively "src"))
@@ -230,7 +230,7 @@
          (add-after 'unpack 'prepare
            (lambda _
              (use-modules (guix build utils))
-             (let* ((workdir (dirname (assoc-ref %outputs "out")))
+             (let* ((workdir (getenv "NIX_BUILD_TOP"))
                     (tp "third_party/iree/third_party")
                     (cp (string-append (assoc-ref %build-inputs "coreutils")
                                        "/bin/cp"))
@@ -293,7 +293,7 @@
            (lambda* (#:key outputs (configure-flags '()) generator build-type
                            tests? #:allow-other-keys)
              (use-modules (guix build utils) (ice-9 rdelim))
-             (let* ((workdir (dirname (assoc-ref outputs "out")))
+             (let* ((workdir (getenv "NIX_BUILD_TOP"))
                     (rpath-file (string-append workdir "/store-rpath.txt"))
                     (g++ (string-append (assoc-ref %build-inputs "gcc")
                                         "/bin/g++"))
@@ -371,7 +371,7 @@
              (for-each (lambda (v) (setenv v ""))
                        '("C_INCLUDE_PATH" "CPLUS_INCLUDE_PATH"
                          "OBJC_INCLUDE_PATH" "OBJCPLUS_INCLUDE_PATH"))
-             (let* ((workdir (dirname (assoc-ref %outputs "out")))
+             (let* ((workdir (getenv "NIX_BUILD_TOP"))
                     (top (string-append workdir "/build"))
                     (src (string-append workdir "/src"))
                     (rt-src
@@ -495,7 +495,7 @@
                           (ice-9 rdelim) (ice-9 strings))
              (let* ((out (assoc-ref %outputs "out"))
                     (release (assoc-ref %outputs "release"))
-                    (workdir (dirname out))
+                    (workdir (getenv "NIX_BUILD_TOP"))
                     (top (string-append workdir "/build"))
                     (src (string-append workdir "/src"))
                     (iree (string-append top "/third_party/iree"))
