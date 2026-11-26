@@ -41,12 +41,20 @@ are rebuilt from source (see recipe).
 
 ## Session 2 (2026-11-25) outcomes
 
-- **The real guix build is RUNNING** (`/tmp/torq-guix-build.log`,
-  launched ~14:4x via `guix time-machine -C channels.scm -- build
-  torq-compiler`; git-fetching the 11 sources, then the full sandbox
-  build — expect hours). NOTE: sandbox host compiler is **clang-13**
+- **The sandbox build is RUNNING and healthy** (as of ~23:25):
+  unpack/prepare/configure ALL PASS in the sandbox; build phase stage 1
+  (bundled clang, 3600 tasks) at ~42%, host-compiled by clang-13.
+  Expect ~2-2.5 h total (stage 1 ~40-60 min, runtimes ~10 min, full
+  build ~1-2 h, install). NOTE: sandbox host compiler is **clang-13**
   (pinned guix `clang`), not the scratch's clang 22; python = 3.11,
-  numpy 1.26.4; cmake 4.1.3 (same as scratch).
+  numpy 1.26.4; cmake 4.1.3 (same as scratch). Log:
+  /tmp/torq-guix-build.log; per-attempt drv logs under /var/log/guix/.
+- **Source-tree packages are GONE** (per user suggestion): the 11
+  sub-repo origins are referenced directly from the phases as gexp
+  inputs (`#$torq-iree-src` etc. — bare-symbol escapes; `#$(sym)` is
+  an *application* and crashes).  'prepare copies each checkout into
+  the tree, assembles workdir/nanobind (+ext/robin_map) and a writable
+  workdir/libbacktrace (its CMakeLists configures in-source).
 - **Dry-run (`build -n`) of torq-compiler passed** → lowering works,
   the origin patch resolves.
 - Big bug fixed late in the session: `(gnu packages)` exports its own
