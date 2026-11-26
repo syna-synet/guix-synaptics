@@ -562,10 +562,18 @@
                  ;; tree (they would dangle after the build dir is gone).
                  (invoke cp "-rL" (string-append src "/.") dst))
                (define (elf-patch-rpath file origin-part)
+                 ;; --clear-execstack: our link (lld pulling objects out
+                 ;; of the archives below) can mark libIREECompiler.so
+                 ;; with an executable stack; the official wheels carry
+                 ;; RW, nothing in the library actually needs an
+                 ;; executable stack, and modern kernels refuse to
+                 ;; dlopen execstack shared objects — which would break
+                 ;; 'import iree.compiler'.  No-op when already clear.
                  (invoke patchelf "--set-rpath"
                          (if origin-part
                              (string-append origin-part ":" store-rpath)
                              store-rpath)
+                         "--clear-execstack"
                          file))
                (define (fix-rpaths dir origin-part)
                  ;; Rewrite a build-tree rpath: the $ORIGIN-relative part
