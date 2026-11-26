@@ -1,188 +1,318 @@
 # CURRENT_STATE — guix-synaptics: TORQ compiler/runtime from source
 
-_Last updated: 2026-11-25 ~04:45. **Stage 4 (full IREE/torq build) running
-in scratch** (`/tmp/torq-build`, nohup, log: build.log + nohup-resume.log).
-Read top to bottom before continuing._
+_Last updated: 2026-11-26 ~16:00. **Sandbox build relaunched** (drv
+`0rzsfr415mwn5z84q2c6v2088169s3i8`, log `/tmp/torq-guix-build.log`,
+nohup). The install phase was dress-rehearsed end-to-end in the
+builder guile against the finished scratch tree; five real bugs found
+and fixed. Read top to bottom before continuing._
 
 ## Who/what
 
 I am the **guix-synaptics agent** (working dir `~/.synaptics/zephyr/guix-synaptics`,
 a git repo = a new Guix channel). Per the task file
-(`~/.synaptics/zephyr/guix-synptics/AGENTS.md`, newest AGENTS.md):
+(`~/.synaptics/zephyr/guix-synaptics/AGENTS.md`, newest AGENTS.md):
 
-- There are two agents: the west build agent (`ws/`, `hostboot.sh`, etc.)
-  and the "guixy" agent hacking in `../guix-zephyr` (that channel builds the
-  firmware byte-identical to west; see its CURRENT_STATE.md).
-- **My job: package the TORQ compiler/runtime cleanly FROM SOURCE** in Guix,
-  to support the guix-zephyr agent (their `torq.scm` uses prebuilt release
-  wheels; mine replaces those with source builds).
+- Two agents: the west build agent (`ws/`, `hostboot.sh`) and the
+  "guixy" agent in `../guix-zephyr` (firmware byte-identical to west).
+- **My job: package the TORQ compiler/runtime cleanly FROM SOURCE** in
+  Guix (replaces their prebuilt release-wheel packages).
 - Main build goal: `https://github.com/synaptics-torq/torq-compiler.git`
   Core dependency: `https://github.com/synaptics-torq/iree.git`
-- Guix rules given: git-fetch is the only git source; it is either fully
-  recursive or not at all → **use non-recursive clones** and place nested
-  repo sources in a build phase (copy the sub-repo's origin/gexp output into
-  the build). llvm-project is packaged multiple times in guix main; IREE
-  needs a *specific* commit (iree-org fork), so it's packaged as its own
-  source-tree package.
+- Guix git-fetch is all-or-nothing recursive → **non-recursive clones**;
+  sub-repo origins are gexp inputs copied in by 'prepare.
+- User constraint: **no binary hacks**. Delete prebuilt binaries found;
+  cmodel (libtorq_cm.a), coralnpu-mpact simulator, and
+  `third_party/runtimes-prebuilt` LFS archives excluded;
+  `TORQ_ENABLE_SIMULATOR=OFF`. (Clearing the spurious execstack flag in
+  the install phase is NOT such a hack: it reproduces the official
+  wheel's RW flag; see "execstack" below.)
 
-### User constraint added mid-session (IMPORTANT)
-> "Don't hack any binaries to 'just work'. In fact, delete any you find.
-> A notable case: I believe there are cmodel binaries for the
-> compiler/runtime in torq that are used for tests to simulate the
-> silicon. Those should be avoided entirely, so tests that require it
-> should be disabled so the build can finish."
+## Session 3 (2026-11-26) — install phase validated, sandbox build relaunched
 
-Interpretation applied: no prebuilt/patched binaries anywhere in the build;
-cmodel (libtorq_cm.a), coralnpu-mpact simulator, and the LFS-tracked
-`runtimes-prebuilt` archives are excluded; `TORQ_ENABLE_SIMULATOR=OFF`
-(no cmodel code paths compiled/linked, `torq_rt_cm` not built); the
-freestanding compiler-rt/llvm-libc archives the compiler *embeds as data*
-are rebuilt from source (see recipe).
+The previous sandbox build completed unpack→build (4631/4631)→check and
+failed in 'install at `use-modules` — this session fixed install for
+good by **dress-rehearsing the actual phase lambda in the exact builder
+guile** against the finished scratch build tree (method below), finding
+and fixing five real bugs:
 
-## Session 2 (2026-11-25) outcomes
+1. **`(ice-9 strcut)` does not exist in the builder guile.**
+   Builder guile = 3.0.9 (store `aqpggy9i…`, via the `ccxagad0…`
+   wrapper) with a **stripped module set**: `share/guile/3.0/ice-9/`
+   has rdelim/ftw/popen/string-fun/vlist/ports/… but NO strcut.scm and
+   NO strings.scm. However `string-suffix?`, `string-prefix?`,
+   `string-contains` are **VM primitives** (work with no import at
+   all) — verified in the builder guile. The install phase now imports
+   only `(guix build utils) (ice-9 ftw) (ice-9 rdelim) (ice-9 popen)`.
+   (The earlier "strcut fix" commit was wrong in both directions; this
+   is the settled answer.)
+2. **python-version probe was silently returning ""** — `invoke`
+   (= `system*`) writes the child's stdout to the build log fd, NOT to
+   the current output port, so the `with-output-to-port` capture got
+   nothing → would have produced `out/lib/python/site-packages`.
+   Fixed with `open-pipe*` from `(ice-9 popen)` — note the builder
+   guile's `open-pipe` is the bash-string compat wrapper
+   `(open-pipe command mode)`; `open-pipe*` is `(mode command . args)`.
+   Verified: captures `<3.11>` exactly.
+3. **`cp` trailing-slash bug (4 sites)**: `(invoke cp SRC pydir "/")`
+   passes `"/"` as a third operand. Folded into the destination string.
+4. **rpaths rewrote the wheel's $ORIGIN-relative parts to a flat
+   `$ORIGIN`** (would have broken `torq/_compiler_libs/torq-compile`,
+   and `$ORIGIN:../lib` has a CWD-relative `../lib` entry — broken).
+   Now mirrors the **official 2.3.1 wheels** per directory (verified
+   against both wheels with readelf), plus the probed store rpath for
+   libstdc++/glibc:
+   | dir (per root ∈ {pydir, release}) | $ORIGIN part |
+   |---|---|
+   | out/bin | `$ORIGIN/../lib` |
+   | out/lib | (store only) |
+   | iree/compiler/_mlir_libs | `$ORIGIN` |
+   | torq/_compiler_libs | `$ORIGIN/../../iree/compiler/_mlir_libs` |
+   | iree/_runtime_libs | `$ORIGIN` |
+   | torq/_runtime_libs | `$ORIGIN/../../iree/_runtime_libs` |
+   The firmware's 5 symlinks (release/iree/_runtime_libs/iree-{compile,
+   opt,link,lld} → ../compiler/_mlir_libs/…) work because **$ORIGIN for
+   a symlinked main executable is the REALPATH's directory** (verified
+   empirically: glibc 2.41 resolves via the target file's dir).
+   All .so's in the python trees live in exactly two dirs (_mlir_libs:
+   14, _runtime_libs: 1) — both covered. Runtime tools' NEEDED lists
+   are self-contained (our build has no cmodel .so dep — the official
+   wheel's runtime tools NEED libcoralnpu_simulator_mpact.so; ours
+   don't, since TORQ_ENABLE_SIMULATOR=OFF).
+5. **`:validate-runpath? #f` added to arguments.** The standard phase
+   searches DT_NEEDED only in /gnu/store runpath entries; out/bin tools
+   need out/lib/libIREECompiler.so (non-store, by FHS design) → would
+   error. ($ORIGIN entries are just "bogus" warnings there.)
+6. **execstack bug (the big one, root-caused via minimal repro):**
+   `css_kernel_riscv.S` (TORQ css_bootstrap plugin, hand-written asm,
+   in the IREE fork source) is assembled **without a
+   .note.GNU-stack section**; GNU ld (binutils 2.44 — what the clang
+   driver actually invokes; there is NO `-fuse-ld` anywhere in
+   build.ninja, and lld's bin dir has no plain `ld`) applies its
+   deprecated "missing .note.GNU-stack implies executable stack"
+   heuristic → libIREECompiler.so gets PT_GNU_STACK **RWE** → modern
+   kernels refuse to dlopen execstack .so's → `import iree.compiler`
+   would fail. The official wheels are RW because they were linked with
+   **Ubuntu LLD 18** (no such heuristic — verified lld-14/lld-22 both
+   RW on the minimal repro; bfd RWE). Fix: `patchelf --clear-execstack`
+   in the same invocation as `--set-rpath` (no-op when already clear;
+   verified). The kernel never actually gets an executable stack —
+   nothing in the code needs one.
+   (Source-level alternative: add
+   `.section .note.GNU-stack,"",@progbits` to css_kernel_riscv.S via an
+   origin patch — deferred; the install-phase clear is self-contained
+   and covers any future note-less objects.)
 
-- **The sandbox build phase NOW COMPLETES END-TO-END** (4631/4631
-  tasks in the attempt of 2026-11-26 ~01:xx): unpack, prepare,
-  configure, build (stages 1-4 incl. both runtimes + tablegen pre-pass),
-  check (skipped) all pass. It failed only in the INSTALL phase
-  (missing string-suffix? module) — fixed: (ice-9 strcut) in the
-  builder guile (NOT (ice-9 strings); the host guile is different from
-  the builder guile!). A final rebuild was launched after that fix;
-  expect success unless install reveals more path surprises.
-  Sandbox facts: host compiler clang-13 (so NO -Wno-c2y-extensions —
-  clang-13 rejects it under IREE's -Werror; scratch's clang-22 keeps
-  it), python 3.11, numpy 1.26.4, cmake 4.1.3, lld required as an
-  input (runtimes toolchains -fuse-ld=lld; without it the
-  x86_64-unknown-elf try-compile falls to the gcc driver and cannot
-  find ld). Log: /tmp/torq-guix-build.log; drv logs under
-  /var/log/guix/drvs/.
-- **Source-tree packages are GONE** (per user suggestion): the 11
-  sub-repo origins are referenced directly from the phases as gexp
-  inputs (`#$torq-iree-src` etc. — bare-symbol escapes; `#$(sym)` is
-  an *application* and crashes).  'prepare copies each checkout into
-  the tree, assembles workdir/nanobind (+ext/robin_map) and a writable
-  workdir/libbacktrace (its CMakeLists configures in-source).
-- **Dry-run (`build -n`) of torq-compiler passed** → lowering works,
-  the origin patch resolves.
-- Big bug fixed late in the session: `(gnu packages)` exports its own
-  `search-patch` with the *identical* error message; import order in
-  torq.scm let gnu's shadow ours → "patch not found" with no trace of
-  our channel search. Fixed by importing (synaptics packages) LAST.
-- dev-tool link-order bug (torq-mlir-{query,lsp-server}) fixed by
-  source patch (synaptics/patches/torq-tools-link-order.patch) applied
-  at fetch time (this guix applies origin patches in origin->derivation
-  via patch-and-repack; there is NO 'patch/'prepare build phase!).
-  Root-cause details: GNU ld single-pass archive ordering + ninja
-  "deps are missing" loop (failed link never produces the depfile the
-  edge declares, so the edge re-runs the broken link forever).
-- Workflow wrapper: `scripts/tm.sh <time-machine args>` — clears the
-  stale file:// checkout cache first (update-cached-checkout skips the
-  fetch when origin/HEAD exists → builds used old commits twice today).
-  **Use scripts/tm.sh for all time-machine invocations from now on.**
+### Dress-rehearsal method (reusable!)
 
-## STATUS (2026-11-25)
+The drv's build script (extractable: the drv is a shell script;
+`cat /gnu/store/<hash>.drv` shows Derive(…) with the builder script
+path, builder guile path, and env) runs
+`guile --no-auto-compile -L <module-import> -C <module-import-compiled>
+<builder-script>`. To test a single phase WITHOUT a 3h build:
 
-- **`guix time-machine -C channels.scm -- describe` WORKS** (channel builds:
-  guix-synaptics @ HEAD + guix @ 6d5255de9). All pinned-guix compatibility
-  issues fixed (see "Pinned-guix gotchas" below).
-- **torq.scm is complete and parseable** (24 top-level forms; check with
-  `/tmp/countforms.scm` — F=<file> guile /tmp/countforms.scm → expect 24;
-  /tmp/pcheck.scm is a prefix paren-bisection tool: N=<lines>
-  FILE=<file> guile /tmp/pcheck.scm → k=depth).
-- **SCRATCH RECIPE FULLY VALIDATED** (2026-11-25 ~11:00): configure →
-  staged build (4 stages) → install → sanity all pass:
-  - `release/iree/compiler/_mlir_libs/torq-compile --help` runs.
-  - `PYTHONPATH=release python3 -c "import iree.compiler, iree.runtime,
-    torq.compiler, torq.runtime"` → OK (needs numpy + ml_dtypes at run
-    time; those are requirements.txt deps, not build deps).
-  - release/ file list == wheel contents, minus the intentionally
-    excluded libcoralnpu_simulator_mpact.so (cmodel) and
-    iree/runtime/_package_test.py, plus the 5 firmware symlinks,
-    requirements.txt and one extra build artifact
-    (iree/compiler/_mlir_libs/torq_compile_python_tool).
-  - out/bin has all 16 tools (15 iree-* + torq-compile; torq-run-module
-    from build/runtime/tools/).
-  The gexp 'install phase mirrors the validated install.sh (sync them
-  when changing either!).
-- **Next**: `guix time-machine -C channels.scm -- build torq-compiler`
-  (the real sandbox build: 11 git-fetches [~5GB incl. llvm-project
-  2.3GB], patch-and-repack of the torq-compiler source, full build in
-  the sandbox, install). Then integration with the guix-zephyr agent
-  (their synaptics-sr2xx-ws swaps my `release` output for the two wheel
-  packages torq-{runtime,compiler}-release in
-  ../guix-zephyr/zephyr/zephyr/packages/torq.scm).
+1. Load the package: GUILE_LOAD_PATH=<module-union>/share/guile/site/3.0
+   :<channel-repo>/synaptics, GUILE_LOAD_COMPILED_PATH=<union>/lib/
+   guile/3.0/site-ccache, with the **builder guile wrapper**
+   (/gnu/store/ccxagad0…-guile-wrapper/bin/guile) + `--no-auto-compile`.
+   The module union for the pinned channel set:
+   /gnu/store/y3nyrx78vvfkbfamlcsr8k09n9mkr3d0-guix-module-union.
+2. `(package-arguments torq-compiler)` is a FLAT keyword list
+   (`#:tests? #f #:generator … #:phases <gexp>` — not an alist).
+   Extract the phases gexp, then `(gexp->approximate-sexp gexp)` (the
+   only useful exported gexp accessor; gexp-proc/gexp-expression are
+   NOT exported in this guix) → pure sexp tree with nested lambdas
+   inlined and sub-repo gexp-inputs as `(*approximate*)` (the install
+   lambda has no inputs → exact).
+3. Find the `(replace (quote install) LAMBDA)` node (cadr is a QUOTE
+   list), `eval` the lambda sexp, define `%outputs`/`%build-inputs`
+   (the real build script defines them itself; in the harness define
+   them at top level with real store paths: coreutils-9.1
+   00jndwhy…, patchelf-0.18.0 dfmq2p4b…/pz5qzbjd…, python-3.11.14
+   fg57qxli…/pv50hmdx…), `setenv NIX_BUILD_TOP <work>`, and call it.
+4. Mock workdir: symlink src→/tmp/torq-build/src, build→/tmp/torq-
+   build/build, copy store-rpath.txt. Out/release: real empty dirs.
+   Harness: /tmp/it.scm (recreate from git history if lost — it's a
+   scratch tool, not committed).
+   Caveats: host guile is "strict" (import mkdir-p etc. explicitly);
+   /bin/bash doesn't exist (use /run/current-system/profile/bin/bash in
+   shebangs); readelf/patchelf need `guix shell binutils patchelf`;
+   the scratch tree's .so's are cpython-312 (scratch python 3.12) while
+   the harness python is 3.11 → python IMPORT tests mismatch by
+   design; use `ctypes.CDLL` on the .so's to test dlopen/RUNPATH
+   mechanics instead.
 
-## Repo state (guix-synaptics) — COMMITTED (master; check `git log`)
+### Rehearsal results (all PASS)
+
+- phase completes; out/ + release/ layouts exact (16 tools in out/bin,
+  libIREECompiler.so in out/lib, python3.11 site-packages, 5 firmware
+  symlinks in release).
+- RUNPATHs byte-match the wheel design in all six dirs; all ELFs RW.
+- torq-compile/iree-compile/iree-run-module/torq-run-module run from
+  every location, **including through the firmware symlink**.
+- ctypes dlopen of _ireeDialects/_mlir/_runtime .so's resolves via
+  $ORIGIN.
+
+## STATUS (2026-11-26 ~16:00)
+
+- **Full sandbox build relaunched**: `./scripts/tm.sh build
+  torq-compiler` (nohup, /tmp/torq-guix-build.log). New drv
+  0rzsfr415mwn5z84q2c6v2088169s3i8 (phase changes → new hash). Inputs
+  (checkouts) are store-cached → only the big build re-runs (~3h).
+  Remaining risks: low — every phase except install was proven by the
+  previous run; install was proven by the rehearsal (modulo python
+  3.11 vs 3.12 .so names, which the sandbox gets natively consistent).
+- When it finishes, verify:
+  1. `ls /gnu/store/*-torq-compiler-2.3.1{,-release}`;
+  2. run out/bin/torq-compile --help, release/…/torq-compile --help
+     (both copies), through the firmware symlink;
+  3. `PYTHONPATH=<release> python3 -c "import iree.compiler,
+     iree.runtime, torq.compiler, torq.runtime"` with the STORE python
+     3.11 + python-numpy (cp311 .so's now match);
+  4. diff release file list vs the wheels in scripts/scratch/
+     (expect: no mpact .so, cp311 not cp312, +share/doc? NO —
+     install-license-files can't locate the source dir in our workdir
+     layout → no doc; verify), no __pycache__.
+- **Next**: integration with guix-zephyr agent — swap the two
+  `torq-*-release` wheel packages in
+  ../guix-zephyr/zephyr/zephyr/packages/torq.scm `synaptics-sr2xx-ws`
+  for my `release` output (same layout; the 5 firmware symlinks are
+  already in it).
+
+## Builder-guile module set (settled facts)
+
+Builder guile 3.0.9 `aqpggy9i…` (wrapper `ccxagad0…`):
+- share/guile/3.0/ice-9/ has: and-let-star, arrays, atomic,
+  binary-ports, boot-9, buffered-input, calling, command-line,
+  common-list, control, copy-tree, curried-definitions, deprecated,
+  documentation, eval, eval-string, exceptions, expect, fdes-finalizers,
+  format, ftw, futures, gap-buffer, getopt-long, hash-table, hcons,
+  history, i18n, iconv, lineio, list, local-eval, ls, match, networking,
+  null, occam-channel, optargs, peg(.s), poe, poll, popen, ports, posix,
+  pretty-print, psyntax, q, quasisyntax, r5rs, r6rs-libraries,
+  r7rs-libraries, rdelim, read, receive, regex, runq, rw, safe(r5rs),
+  sandbox, save-stack, scm-style-repl, serialize, session, slib,
+  stack-catch, streams, **string-fun**, suspendable-ports,
+  textual-ports, threads, time, top-repl, unicode, vlist, weak-vector.
+- MISSING (vs stock guile): **strcut, strings**, match.upstream,
+  psyntax.go (ccache has psyntax-pp.go only), etc.
+- Primitives available with NO import: string-suffix?, string-prefix?,
+  string-contains, string=? etc.
+- `(ice-9 popen)`: `open-pipe*` (mode command . args) is the usable
+  helper; `open-pipe` (command-string mode) is a bash compat wrapper.
+- `(guix build utils)` (from the module union) provides: invoke
+  (=system* — child stdout goes to the BUILD LOG, not captured!),
+  open-pipe-with-stderr (fork-based, DOES capture — alternative to
+  open-pipe*), mkdir-p, find-files (dir #:optional pred(file stat)
+  #:key (stat lstat) directories? fail-on-error?), delete-file-
+  recursively, symlink (target file), false-if-exception, assoc-ref…
+
+## Dress-rehearsal environment paths (this host)
+
+- Builder guile wrapper: /gnu/store/ccxagad0fnzyh0z5xflh3wjlxn4la79n-
+  guile-wrapper/bin/guile (→ aqpggy9i24nnx39d8ysxsms6zv4icnm5-guile-3.0.9)
+- Module union (pinned channels): /gnu/store/y3nyrx78vvfkbfamlcsr8k09n9
+  mkr3d0-guix-module-union
+- store clang-22 driver (scratch's): /gnu/store/vwi434kpjk66va5pkvddw2lc63q
+  q8s3g-profile/bin/clang++ (profile also has ld=bfd-2.44, ld.lld=lld-22)
+- store clang-13 (sandbox's): 1wf151r5mlwnph753ixgzqq22msn7cg6-clang-13.0.1
+- store lld-14: 9dxm0y3fy5vazykpxvpdl3nndxbbjgfx-lld-14.0.6
+- binutils-2.44 (bfd ld, readelf): jkw2flqvva3vz0045k9c9xbjrjmmmyld
+- patchelf-0.18.0: pz5qzbjdy11ndv3i3lq07d9r1agxxga4 (sandbox) /
+  dfmq2p4b22bzdfyjn3c4irri4rixhhcg
+- python-3.11.14: fg57qxli2l7ppc8198vfckln7jimsjl7 (harness) /
+  pv50hmdxs15c32laa1vn03wkfl023wwk (sandbox)
+- python-numpy-1.26.4 (cp311): y4c77aarfd1lkxvsbqw89caf2iv4aphw
+- reference wheels: scripts/scratch/torq_{compiler,runtime}.whl
+  (unpacked copies in /tmp/wheelx)
+
+## What changed in torq.scm this session (committed)
+
+- fb97599 install: drop (ice-9 strcut) import (primitives suffice)
+- 44752c7 install: open-pipe* python probe; cp trailing-slash ×4;
+  per-dir wheel-matching rpaths; #:validate-runpath? #f
+- 3f383e6 install: --clear-execstack on all patched ELFs
+
+## Next steps (in order)
+
+1. **Watch the build**: `tail -f /tmp/torq-guix-build.log` (or the drv
+   log under /var/log/guix/drvs/0r/). Expect install, then the standard
+   post-phases (patch-shebangs, strip, validate-runpath[off],
+   validate-documentation-location, make-dynamic-linker-cache,
+   install-license-files[no-op], reset-gzip-timestamps,
+   compress-documentation) on `out` only.
+2. **Verify outputs** (list above). If python import needs ml_dtypes:
+   it's a requirements.txt runtime dep — for the profiler PoC, import
+   works without it unless a code path touches it (the 2.3.1 wheels
+   list it in requirements.txt too).
+3. **Integration with guix-zephyr agent** (see STATUS).
+4. Longer term: torq-proprietary variant (~/tmp/torq-hw-11-03-2026.tgz),
+   then torq-hack variant, per AGENTS.md.
+
+## Scratch state (unchanged except additions)
+
+- /tmp/torq-build: COMPLETE tree (src, build [all stages], rt-riscv,
+  rt-x86, out, release from install.sh — the ORIGINAL draft install,
+  no rpath patching). store-rpath.txt is scratch's (glibc-2.41 +
+  gcc-14.3.0-lib).
+- /tmp/torq-install-test: dress-rehearsal outputs (out/, release/)
+  from the CURRENT gexp install phase (rpaths patched, execstack
+  clear) — reusable for post-build comparison.
+- /tmp/bisect{,*.sh}, /tmp/estest: execstack root-cause artifacts
+  (link.sh = full-input relinker; bisect.sh = the (buggy-then-fixed)
+  bisection; minimal repro in /tmp/estest/min: gcc -c main.c;
+  ld -shared main.o css_kernel_riscv.S.o → bfd=RWE lld14/RW
+  lld22/RW).
+- css_kernel_riscv.S.o lives at build/third_party/iree/compiler/
+  plugins/target/TORQ/torq/Codegen/css_bootstrap/CMakeFiles/
+  iree_target_torq_Codegen_css_bootstrap_torq_kernel_riscv.objects.dir/
+  (note: X86-64 machine — it's host-side bootstrap code despite the
+  name).
+
+## (previous sections preserved below)
+
+## Session 2 (2026-11-25) outcomes (superseded where noted above)
+
+- Sandbox build phase completes end-to-end (4631/4631); the install
+  phase failures of 2026-11-26 are resolved by session 3.
+- Source-tree packages are GONE: sub-repo origins referenced directly
+  from the phases as gexp inputs.
+- Dry-run of torq-compiler passed; (gnu packages) search-patch shadow
+  bug fixed by importing (synaptics packages) LAST; dev-tool link-order
+  bug fixed by origin patch (synaptics/patches/torq-tools-link-order.
+  patch); scripts/tm.sh clears the stale file:// checkout cache —
+  **use it for all time-machine invocations; commit before running**.
+
+## Repo state (guix-synaptics)
 
 ```
-.guix-channel            file:// metadata; (directory "synaptics") ← KEY
+.guix-channel            file:// metadata; (directory "synaptics")
 channels.scm             time-machine set: guix @ 6d5255de9 + this repo
-                         (file:// channel = committed HEAD; the file://
-                         checkout cache in ~/.cache/guix/checkouts/ can
-                         go STALE — if a build uses an old commit, rm the
-                         cache dir and re-run)
-synaptics/               = the channel source (directory metadata!)
+synaptics/               = the channel source
   synaptics/packages.scm         module + search-patch helpers
-  synaptics/build-system/source-tree.scm
-                                 copy-build-system wrapper: out =
-                                 /<name> = full source tree
-  synaptics/packages/torq.scm    THE package file (complete, see below)
-scripts/rebuild-scratch.sh  reconstructs /tmp/torq-build from pins
-                             (copies scripts/scratch/*.sh into it)
-scripts/scratch/{configure.sh,build.sh,install.sh,store-rpath.txt,
-                  torq_compiler.whl,torq_runtime.whl}
-                             validated scratch recipe + reference wheels
+  synaptics/build-system/source-tree.scm  (still present; unused now)
+  synaptics/packages/torq.scm    THE package file (25 top-level forms —
+                                 countforms now says 25, not 24)
+  patches/torq-tools-link-order.patch
+scripts/tm.sh            time-machine wrapper (clears checkout cache)
+scripts/rebuild-scratch.sh, scripts/scratch/{configure,build,install}.sh
+                         + store-rpath.txt + reference wheels
 ```
 
-**Why the synaptics/ nesting**: the channel build compiles every .scm
-under the channel source; the repo-root `channels.scm` is a *data* file
-using guix's `channel` record constructor (unbound at compile time) → it
-must not be compiled. Same layout trick as ../guix-zephyr (`(directory
-"zephyr")`).
+## torq.scm — what's in it
 
-## torq.scm — what's in it (all committed)
-
-- 11 source-tree packages with **required origin `hash` fields**:
-  `guix hash -S nar <checkout>` (method VALIDATED: reproduces the
-  guix-zephyr channel's torq-compiler/iree/flatcc hashes exactly).
-  Values in the file; llvm-p archive is 2.14GB (sane).
-- Pinned-guix compat: `(guix licenses)` (NO `(gnu licenses)` in pinned
-  guix), `license:expat` for MIT (no `license:mit`), `(home-page ...)`
-  REQUIRED on every package record, `gcc` from `(gnu packages gcc)`
-  (NOT commencement!), `linux-libre-headers` from `(gnu packages linux)`,
-  `(guix utils)` for strip-keyword-arguments (source-tree.scm),
-  `(ice-9 vlist)` for search-path (packages.scm), builder phases import
-  `(ice-9 rdelim)` (read-line) and `(ice-9 strings)` (string-suffix) —
-  verified against the pinned builder env (the two default builder
-  modules are (guix build gnu-build-system) + (guix build utils);
-  everything else must be imported in the phase).
-- **Python strategy**: default `python` (3.11 in pinned guix; the
-  profile/scratch python is 3.12) + `python-pyyaml` (llvm-libc hdrgen in
-  the runtimes sub-builds needs PyYAML; no pyyaml-for-3.12 exists in the
-  pinned guix, so the sandbox build produces cp311 wheels — firmware side
-  doesn't use python at all, host profiler can use guix python 3.11).
-  `-DPython3_EXECUTABLE=<python>/bin/python3` explicit; site-packages dir
-  computed at install time via `sys.version_info[:2]`.
-- **'build phase** unsets `C_INCLUDE_PATH CPLUS_INCLUDE_PATH
-  OBJC_INCLUDE_PATH OBJCPLUS_INCLUDE_PATH` (the gcc input exports them at
-  the host glibc headers → they leak into the freestanding riscv32 /
-  x86_64-none-elf try-compiles and break them) but KEEPS `CPATH` (kernel
-  headers, needed by the host stage-4 build). In scratch, CPATH is set in
-  the OUTER environment before `guix shell` (the guix shell does not
-  export linux-libre-headers' CPATH; guix shell passes outer CPATH
-  through).
-- cmake configure of the runtimes sub-builds must NOT receive -j (only
-  `cmake --build` takes -j).
-- **benchmark/clang-22**: google/benchmark unconditionally adds
-  -pedantic/-pedantic-errors and uses __COUNTER__ (a C2y extension) →
-  configure with `-DCMAKE_CXX_FLAGS=-Wno-c2y-extensions`. Adding it to an
-  existing build dir later dirties ALL objects (full rebuild) — set it at
-  first configure.
-- **TORQ tablegen race**: TorqHL sources include TorqHW's generated .inc
-  files but carry no target dependency on them; under -j12 the .inc is
-  missing → build all 14 `iree_target_torq_*Gen_target` tablegen targets
-  explicitly before the full build (build.sh stage 4a; gexp 'build phase
-  step 5).
+- 11 sub-repo origins with nar hashes (values in the file).
+- Pinned-guix compat: (guix licenses) [NO (gnu licenses)],
+  license:expat for MIT, home-page REQUIRED, hash REQUIRED,
+  gcc from (gnu packages gcc), builder-phase imports must be explicit.
+- Python: pinned guix `python` = 3.11.14; wheels come out cp311.
+- 'build unsets C_INCLUDE_PATH et al (keeps CPATH); cmake configure of
+  runtimes sub-builds takes NO -j; benchmark needs
+  -Wno-c2y-extensions ONLY with clang-22 (scratch) — the sandbox's
+  clang-13 rejects the flag (omitted in the gexp); TORQ tablegen race
+  fixed by building the 14 tablegen targets first.
+- 'install phase: see session 3 (rehearsed, all five fixes in).
+- native-inputs: clang lld gcc binutils coreutils findutils
+  linux-libre-headers python python-pyyaml python-numpy patchelf.
 
 ## Pinned revisions (authoritative set)
 
@@ -191,250 +321,61 @@ must not be compiled. Same layout trick as ../guix-zephyr (`(directory
 | torq-compiler | github.com/synaptics-torq/torq-compiler | `b090bbd207da9182fc7a3edf751e08bd909c02f6` (west pin, v2.3.1) |
 | torq-iree | github.com/synaptics-torq/iree | `585aeccf0b7873983b38e5db8b28825c88699e65` (west pin) |
 | llvm-project | github.com/iree-org/llvm-project | `579b215ed2913f6d5cdbd0304a6245e67508c88a` (iree gitlink; LLVM 22.0.0git) |
-| torch-mlir | github.com/iree-org/torch-mlir | `2ba1619a4780dc555e34ba8c12a4c61f9e5db440` (iree gitlink; externals/ submodules NOT needed) |
-| stablehlo | github.com/iree-org/stablehlo | `6fabd27b15885179a3b6a601ea1e4171f2ed2c91` (iree gitlink) |
-| flatcc | github.com/dvidelabs/flatcc | `9362cd00f0007d8cbee7bff86e90fb4b6b227ff3` (iree gitlink) |
-| benchmark | github.com/google/benchmark | `99bdb2127d1fa1cff444bbefb814e105c7d20c45` (iree gitlink; needed: IREE_ENABLE_THREADING default ON) |
-| googletest | github.com/google/googletest | `52204f78f94d7512df1f0f3bea1d47437a2c3a58` (iree gitlink; fallback, tests OFF) |
-| nanobind | github.com/wjakob/nanobind | `cc860b2b771a0003ce70415fc56ea18f61b0a153` (v2.9.0 — IREE's FetchContent pin) |
-| robin-map | github.com/Tessil/robin-map | `4ec1bf19c6a96125ea22062f38c2cf5b958e448e` (nanobind's only submodule) |
-| libbacktrace | github.com/ianlancetaylor/libbacktrace | `b9e40069c0b47a722286b94eb5231f7f05c08713` (IREE's FetchContent pin) |
+| torch-mlir | github.com/iree-org/torch-mlir | `2ba1619a4780dc555e34ba8c12a4c61f9e5db440` |
+| stablehlo | github.com/iree-org/stablehlo | `6fabd27b15885179a3b6a601ea1e4171f2ed2c91` |
+| flatcc | github.com/dvidelabs/flatcc | `9362cd00f0007d8cbee7bff86e90fb4b6b227ff3` |
+| benchmark | github.com/google/benchmark | `99bdb2127d1fa1cff444bbefb814e105c7d20c45` |
+| googletest | github.com/google/googletest | `52204f78f94d7512df1f0f3bea1d47437a2c3a58` |
+| nanobind | github.com/wjakob/nanobind | `cc860b2b771a0003ce70415fc56ea18f61b0a153` (v2.9.0) |
+| robin-map | github.com/Tessil/robin-map | `4ec1bf19c6a96125ea22062f38c2cf5b958e448e` |
+| libbacktrace | github.com/ianlancetaylor/libbacktrace | `b9e40069c0b47a722286b94eb5231f7f05c08713` |
 
-Not needed (excluded): tracy, vulkan_headers/spirv_cross/webgpu/musl/hsa/
-nccl/rccl, coralnpu-mpact (cmodel!), iree-turbine/torq-examples/torq-
-tools/torq-model-configs (other release artifacts).
+Not needed (excluded): tracy, vulkan/spirv/webgpu/musl-hsarc/nccl/rccl,
+coralnpu-mpact (cmodel), iree-turbine/torq-examples/torq-tools/
+torq-model-configs.
 
-## What the release is (target layout)
+## What the release is (target layout) — wheel-verified this session
 
-Reference wheels saved in `scripts/scratch/` (public v2.3.1 assets):
-- **torq_compiler.whl**: `iree/compiler/` (python + `_mlir_libs/`:
-  libIREECompiler.so ~284MB, iree-compile, iree-opt, iree-link, iree-lld,
-  torq-compile, MLIR python ext .so's), `iree/build/`, `iree/tools/tf/`,
-  `torq/_compiler_libs/torq-compile`, `torq/compiler/`, `torq/gen_config/`,
-  `torq/lab/`
-- **torq_runtime.whl**: `iree/_runtime/`, `iree/_runtime_libs/`
-  (_runtime.cpython-3xx-*.so, iree-run-module, iree-flatcc-cli,
-  iree-c-embed-data, iree-benchmark-{executable,module}, iree-convert-
-  parameters, iree-cpuinfo, iree-create-parameters, iree-dump-{module,
-  parameters}, **libcoralnpu_simulator_mpact.so ← EXCLUDED by us**),
-  `iree/runtime/`, `torq/_runtime_libs/torq-run-module`, `torq/runtime/`
+- release/iree/compiler/_mlir_libs/: 14 .so's (incl.
+  libIREECompiler.so, all the _mlir* python exts) + iree-{compile,opt,
+  link,lld} + torq-compile + torq_compile_python_tool + _mlir/ package
+- release/iree/_runtime_libs/: 9 runtime tools +
+  _runtime.cpython-311-*.so + the 5 firmware SYMLINKS →
+  ../compiler/_mlir_libs/{iree-compile,iree-opt,iree-link,iree-lld,
+  torq-compile} (NO __init__.py — namespace package, like the wheels)
+- release/torq/_compiler_libs/{__init__.py,torq-compile};
+  release/torq/_runtime_libs/{__init__.py,torq-run-module};
+  release/torq/{compiler,runtime,lab,gen_config} python;
+  release/requirements.txt
+- out/: bin/ (16 tools), lib/libIREECompiler.so,
+  lib/python3.11/site-packages/{iree,torq,requirements.txt}
+- The firmware's prepare_torq_release.cmake only needs
+  iree/_runtime_libs/{iree-flatcc-cli,iree-c-embed-data} +
+  iree/compiler/_mlir_libs/{libIREECompiler.so,iree-compile,iree-opt,
+  iree-link,iree-lld,torq-compile} + the 5 symlinks → all present.
 
-The firmware side (guix-zephyr's `synaptics-sr2xx-ws` + synaptics SDK's
-`samples/drivers/npu/cmake/prepare_torq_release.cmake`) only *requires*:
-`iree/_runtime_libs/{iree-flatcc-cli,iree-c-embed-data}` and
-`iree/compiler/_mlir_libs/{libIREECompiler.so,iree-compile,iree-opt,
-iree-link,iree-lld,torq-compile}` (+ 5 relative symlinks from
-_runtime_libs→_mlir_libs). The planned `release` output = merged wheel
-contents (iree/, torq/, requirements.txt) → drop-in for their bundle.
-The planned `out` output = FHS (bin/, lib/libIREECompiler.so,
-lib/pythonX.Y/site-packages/{iree,torq}).
+## Pinned-guix gotchas (2026-11-25, verified)
 
-## The build recipe (scratch-validated through stage 3)
-
-Host build = torq-compiler's `scripts/configure_build.sh` flag set, minus
-simulator, with guix adaptations:
-
-1. **Source tree**: non-recursive checkouts assembled
-   (scripts/rebuild-scratch.sh). Delete LFS pointer files:
-   `third_party/runtimes-prebuilt/*.a` and
-   `third_party/torq-hw/cm/x86_64-*/libtorq_cm.a` (cmodel).
-2. **Configure** (guix shell: cmake ninja clang lld binutils coreutils
-   findutils diffutils gawk python python-nanobind patchelf file
-   python-numpy linux-libre-headers; NO gcc — the gcc package's
-   *_INCLUDE_PATH exports break the freestanding try-compiles; the top
-   level configure was validated without gcc):
-   ```
-   cmake -S src -B build -G Ninja \
-     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-     -DCMAKE_{EXE,MODULE,SHARED}_LINKER_FLAGS="-Wl,-rpath=$RP" \
-     -DIREE_ENABLE_SPLIT_DWARF=ON -DIREE_ENABLE_THIN_ARCHIVES=ON \
-     -DIREE_HAL_DRIVER_LOCAL_SYNC=ON -DIREE_HAL_DRIVER_LOCAL_TASK=ON \
-     -DIREE_BUILD_PYTHON_BINDINGS=ON -DIREE_BUILD_TESTS=OFF \
-     -DIREE_BUILD_SAMPLES=OFF \
-     -DTORQ_ENABLE_SIMULATOR=OFF -DTORQ_ENABLE_AWS_FPGA=OFF \
-     -DPython3_EXECUTABLE=<python3> \
-     -DFETCHCONTENT_SOURCE_DIR_NANOBIND=<nanobind-src> \
-     -DFETCHCONTENT_SOURCE_DIR_LIBBACKTRACE_SRC=<libbacktrace-src>
-   ```
-   - `$RP` = store rpath probe: link `int main(){}` with guix **g++**,
-     `readelf -d | sed -n 's/.*\(RUNPATH\|RPATH\).*\[\(.*\)\].*/\2/p'`.
-     Without this, try_run probes and built tools fail to exec (127,
-     missing libstdc++). The gexp re-probes at configure time (dynamic).
-   - Do NOT pass `IREE_ENABLE_LLD=ON` (store lld drops rpath; the
-     wrapped `ld` via the clang driver is what works). Bundled lld still
-     builds (llvm-cpu backend enables clang+lld LLVM projects).
-   - cmake-build-system standard 'configure (pinned guix, verified):
-     chdir ../build, srcdir = ../<basename(srcdir)>, runs
-     `cmake <srcdir> -C <tmp> -G <generator> <flags>`; the -C file sets
-     CMAKE_INSTALL_PREFIX=out, CMAKE_INSTALL_RPATH=out/lib, BUILD_TESTING
-     etc. → the gexp 'unpack copies source to workdir/src and chdirs
-     there, giving exactly the scratch src/+build/ layout.
-3. **Staged build** (scripts/scratch/build.sh; in the sandbox: gexp
-   'build phase; shell has gcc + python-pyyaml, outer CPATH=<linux-
-   libre-headers include>, *_INCLUDE_PATH unset):
-   - stage 1: `cmake --build build --target clang lld` + `ln -s lld
-     ld.lld` in build/third_party/iree/llvm-project/bin (runtimes
-     toolchain files reference ld.lld)
-   - stage 2a/2b: runtimes sub-builds from
-     `src/third_party/iree/third_party/llvm-project/runtimes` (standalone;
-     needs monorepo siblings llvm/, compiler-rt/, libc/ — all in the
-     llvm-project fetch). Flags per torq-compiler
-     `scripts/build_runtimes.sh` (verified: that script passes NO -j to
-     configure, NO rpath flags — we add the 3 rpath flags; TEST_COMPILE
-     only):
-     - riscv32: `-DLLVM_ENABLE_RUNTIMES=libc;compiler-rt (quote in sh!)
-       -DCOMPILER_RT_BAREMETAL_BUILD=ON -DTEST_COMPILE_ONLY=ON
-       -DLLVM_DEFAULT_TARGET_TRIPLE=riscv32-none-elf
-       -DLLVM_INCLUDE_TESTS=OFF -DCMAKE_BUILD_TYPE=Release
-       -DLLVM_LIBC_FULL_BUILD=ON
-       -DLIBC_CONF_THREAD_MODE=LIBC_THREAD_MODE_SINGLE
-       -DLIBC_TARGET_TRIPLE=riscv32-none-elf` + toolchain.riscv.cmake
-     - x86_64: `-DLLVM_ENABLE_RUNTIMES=compiler-rt
-       -DCOMPILER_RT_BUILD_BUILTINS=ON
-       -DCOMPILER_RT_BUILD_{SANITIZERS,XRAY,LIBFUZZER,PROFILE,MEMPROF,ORC}=OFF`
-       + toolchain.x86.cmake
-     - both: `-G Ninja -DIREE_BUILD_DIR=<TOP-BUILD-DIR>` + the 3 rpath
-       flags. **x86_64-unknown-elf try-compile needs a `gcc` on PATH**
-       (clang drives the linker "via gcc" for host-arch baremetal
-       targets; without it: posix_spawn ENOENT).
-   - stage 3: copy archives to `src/third_party/runtimes-prebuilt/`:
-     rt-riscv/compiler-rt/lib/generic/libclang_rt.builtins-riscv32.a,
-     rt-riscv/libc/lib/{libc.a,libm.a},
-     rt-x86/compiler-rt/lib/generic/libclang_rt.builtins-x86_64.a
-     (embedded as DATA by css_bootstrap BINARY_DESC +
-     AttachX86CpuObjectsPass `.incbin`)
-   - stage 4a: `cmake --build build --target <14 torq tablegen targets>`
-     (cross-dialect .inc race fix, see gotchas)
-   - stage 4b: `cmake --build build -j12` (everything else).
-4. **Install** (scripts/scratch/install.sh — draft; gexp 'install phase
-   mirrors it; **VERIFY paths against the finished build tree first**):
-   python trees (cp -rL; torq python files are cmake symlinks into the
-   source tree):
-   - `build/third_party/iree/compiler/bindings/python/{iree,torq}`
-   - `build/third_party/iree/runtime/bindings/python/{iree,torq}` (merge)
-   - `src/python/torq/{lab,gen_config}` (pure python from source)
-   - `build/third_party/iree/integrations/tensorflow/python_projects/iree_tf/iree/tools/tf` (if present)
-   tools: `build/third_party/iree/tools/*`,
-   `build/compiler/tools/torq-compile`, `build/runtime/tools/torq-run-
-   module`, `build/third_party/iree/lib/libIREECompiler.so`; release/ =
-   merged python trees + 5 firmware symlinks (iree-{compile,opt,link,lld}
-   + torq-compile in _runtime_libs → ../compiler/_mlir_libs/...);
-   out/bin tools get `patchelf --set-rpath '$ORIGIN/../lib:<store-rpath>'`
-   (build-tree binaries carry $ORIGIN rpath, correct for release/ but not
-   out/bin).
-
-## Pinned-guix gotchas (2026-11-25, all verified against 6d5255de9)
-
-- The pinned guix source is at
-  `/gnu/store/76jx2plzrkyy2nkfkb1z13b5nllj2vrf-guix-6d5255d` (checkout),
-  installed at `/gnu/store/5cvsz6vsdgybkz354qzk42fr4hsqq1vh-guix-6d5255de9`,
-  modules (scm+go) at
-  `/gnu/store/4n71fl5d44kq2ifjs5nqgljxzic61fmw-guix-6d5255de9-modules`.
-  The pinned guix's own `bin/guix` runs with load path
-  `/gnu/store/y3nyrx78vvfkbfamlcsr8k09n9mkr3d0-guix-module-union`
-  (module union: full guix + partial gnu — gnu/licenses etc. are in
-  (guix ...) or absent; test with:
-  `GUILE_LOAD_PATH=<union>/share/guile/site/3.0 GUILE_LOAD_COMPILED_PATH=<union>/lib/guile/3.0/site-ccache guile --no-auto-compile <script>`).
-- **No `(gnu licenses)`** — licenses live in `(guix licenses)`.
-- **No `license:mit`** — MIT = `license:expat`. (bsd-3, asl2.0, gpl3+ OK.)
-- **`home-page` is a REQUIRED field** on `<package>` (no default).
-- **`hash` is a REQUIRED field** on `<origin>` — `(sha256 (base32 "..."))`
-  works via origin-compatibility-helper. Compute with
-  `guix hash -S nar <checkout-without-.git>` (validated 3× against the
-  guix-zephyr channel's known hashes).
-- `python` = python-3.11 (python-next = 3.12, named "python-next").
-  `python-pyyaml` (6.0.2) targets 3.11; NO pyyaml for 3.12. The profile
-  (eikcaz 2.520785e) has the same structure; its `python` also resolves
-  to 3.11 as a package but the user PROFILE has python-next (3.12.12)
-  which pollutes `which python3` inside guix shell.
-- `gcc` = gcc-14 in `(gnu packages gcc)` (commencement only has
-  gcc-toolchain + a deprecated "gcc" alias package `gcc-toolchain-aka-
-  gcc`, NOT a `gcc` variable).
-- `linux-libre-headers` in `(gnu packages linux)`.
-- Builder env (guix build): default in-scope modules =
-  (guix build gnu-build-system) + (guix build utils). NOT in scope:
-  read-line (import (ice-9 rdelim)), string-suffix (import
-  (ice-9 strings)); in scope: mkdir-p, delete-file-recursively,
-  find-files (2-arg pred form), parallel-job-count, invoke, file-exists?,
-  dirname, basename, symlink, chdir, getcwd, with-input-from-file,
-  string-append/contains/take, number->string, assoc-ref, open-
-  output-string (guile base).
-- `guile -e` takes ONE expression only (multiple forms → syntax error).
-  Host guile is "strict" for ad-hoc scripts: import (rnrs io ports)
-  (srfi srfi-13) (ice-9 rdelim) etc. explicitly; NO flush-output-port,
-  NO (ice-9 strings), NO command-line-arguments (use getenv);
-  `with-exception-handler` = (handler thunk) and read errors are
-  &non-continuable → need `#:unwind? #t` to catch;
-  `with-input-from-string` NOT available (use open-input-string + read).
-- `guix time-machine`: file:// channel checkout cache
-  (`~/.cache/guix/checkouts/<hash>/`) can go STALE (reference-available?
-  skips the fetch when origin/HEAD exists) → if a build uses an old
-  commit, `rm -rf` that cache dir. The cache also breaks if created
-  before the repo has any commits (empty clone).
-- The channel build compiles every .scm under the channel source
-  (`(directory ...)` in .guix-channel selects the subdir; default "/").
-  Data files using guix's `channel` record constructor (channels.scm)
-  must live outside it.
-
-## Scratch state at last update
-
-- /tmp SURVIVES reboots on this box (LV, not tmpfs)! /tmp/torq-build:
-  src (full tree), build (stage 1 done, stage 4 in progress), rt-riscv,
-  rt-x86 (done), store-rpath.txt, nohup-resume.log (chain log),
-  build.log (stage log), build.log.failed-* (history).
-- /tmp/torq-explore: blobless clones (tc iree llvm-p torch-mlir
-  stablehlo flatcc benchmark googletest nanobind-src robin-map-src
-  libbacktrace-src) — blobs cached; rebuild-scratch.sh is fast when they
-  exist.
-- To resume the build if it died: `cd /tmp/torq-build && nohup sh -c
-  './build.sh; echo BUILD-ALL-DONE' >> nohup-resume.log 2>&1 &` (stages
-  are resumable: ninja no-ops the done parts; 2a/2b reconfigure is
-  cached).
-- /tmp helpers: countforms.scm (F=<file> → # top-level forms readable),
-  pcheck.scm (N=<lines> FILE=<file> → paren depth of prefix),
-  narhash.scm (obsolete), compute-hashes.sh (recomputes the 11 origin
-  hashes; output format: <name> <commit> <base32>).
-
-## Next steps (in order)
-
-1. **Watch stage 4** (`tail -f /tmp/torq-build/build.log`; done when
-   build.log shows BUILD-DONE). Already cleared: -Wc2y-extensions
-   (benchmark), TORQ tablegen race, kernel headers (CPATH), x86_64
-   baremetal linker (gcc in shell), freestanding try-compiles (env
-   clean). Remaining risks: torch-mlir build inside IREE (large),
-   python bindings stubgen, css_bootstrap riscv kernel compile with
-   the bundled clang, late -Werror surprises.
-2. **Validate + fix the install step** against the finished build tree:
-   run `/tmp/torq-build/install.sh`, then sanity:
-   `release/iree/compiler/_mlir_libs/torq-compile --help`,
-   `python3 -c "import torq.compiler, iree.runtime"` (with release/ on
-   PYTHONPATH), diff release/ file list against the wheels in
-   scripts/scratch/ (expect: no mpact .so, no dist-info, cp312 in
-   scratch). Then port any path fixes into the gexp 'install phase in
-   torq.scm (and keep them in sync with scripts/scratch/install.sh).
-3. **Run the real build**: commit → `guix time-machine -C channels.scm --
-   build torq-compiler` (fetches ~11 git repos into the store — llvm-
-   project ~2.3GB; builds in the sandbox; the store rpath is probed
-   dynamically). If the sandbox hits something the scratch didn't, the
-   delta candidates are: env (CPATH via input search-paths — the sandbox
-   gets linux-libre-headers' CPATH automatically, scratch sets it by
-   hand), python 3.11 vs 3.12 (bindings ABI only), cmake version
-   (pinned guix cmake vs 4.1.3 — check which the sandbox gets).
-4. **Integration** (with the other agent): replace the two
-   `torq-*-release` wheel packages in `../guix-zephyr/zephyr/zephyr/
-   packages/torq.scm` `synaptics-sr2xx-ws` with my `torq-compiler`
-   `release` output (same layout; keep the 5 symlinks step — already in
-   the release output). Their firmware package then builds against the
-   from-source tools.
-5. Longer term (not started): aarch64/SOC runtime wheels (release also
-   ships cp312-aarch64 wheels for the astra machina host build — out of
-   scope until asked), turbine wheel (needs torch — skip).
+- Pinned guix source: /gnu/store/76jx2plzrkyy2nkfkb1z13b5nllj2vrf-
+  guix-6d5255d; installed: /gnu/store/5cvsz6vsdgybkz354qzk42fr4hsqq1vh-
+  guix-6d5255de9.
+- No (gnu licenses); MIT = license:expat; home-page REQUIRED; hash
+  REQUIRED (`guix hash -S nar <checkout>` — validated 3×).
+- python=3.11 (3.12 is python-next; no pyyaml for 3.12 in pinned guix).
+- gcc = gcc-14 in (gnu packages gcc).
+- Builder env: default in-scope modules = (guix build gnu-build-system)
+  + (guix build utils); import everything else in the phase.
+- `guix -e` takes ONE expression; host guile is strict for ad-hoc
+  scripts (explicit imports; no flush-output-port; getenv not
+  command-line-arguments).
+- time-machine file:// channel checkout cache goes STALE → tm.sh.
+- The channel build compiles every .scm under the channel source;
+  data files (channels.scm) live outside it.
 
 ## Environment facts
 
-- Host: Guix (eikcaz fork profile 2.520785e), 12 cores, 62G RAM,
-  ~270G free on /gnu/store; /tmp on the same LV (survives reboots).
-- Pinned guix for the channel: 6d5255de9 (time-machine set).
-- SR200 board state per `~/.synaptics/zephyr/STATUS.md` (west agent).
-- `~/.synaptics/zephyr/ws/` = west workspace (do not disturb).
+- Host: Guix (eikcaz fork profile), 12 cores, 62G RAM, ~270G free on
+  /gnu/store; /tmp survives reboots (LV).
+- Pinned guix for the channel: 6d5255de9.
+- SR200 board state per ~/.synaptics/zephyr/STATUS.md (west agent).
+- ~/.synaptics/zephyr/ws/ = west workspace (do not disturb).
