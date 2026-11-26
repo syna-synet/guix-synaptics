@@ -175,7 +175,7 @@
       #:tests? #f
       #:generator "Ninja"
       #:configure-flags
-      (list
+      #~(list
        ;; Host build type of the 2.3.1 release (scripts/configure_build.sh).
        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
        "-DCMAKE_C_COMPILER=clang"
@@ -189,7 +189,8 @@
        ;; CPU HAL drivers so iree-run-module can execute on the host.
        "-DIREE_HAL_DRIVER_LOCAL_SYNC=ON"
        "-DIREE_HAL_DRIVER_LOCAL_TASK=ON"
-       ;; Python bindings for the cp312 wheels.
+       ;; Python bindings for the guix default python (3.11 in the
+       ;; pinned guix).
        "-DIREE_BUILD_PYTHON_BINDINGS=ON"
        "-DIREE_BUILD_TESTS=OFF"
        "-DIREE_BUILD_SAMPLES=OFF"
