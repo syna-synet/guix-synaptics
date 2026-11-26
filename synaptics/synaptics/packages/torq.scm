@@ -245,13 +245,15 @@
                ;; checkout is a gexp input of this phase).  Store copies
                ;; are read-only, so each freshly copied tree is made
                ;; writable before anything is written into it.
-               (delete-file-recursively "third_party/iree")
+               (when (file-exists? "third_party/iree")
+                 (delete-file-recursively "third_party/iree"))
                (mkdir-p "third_party")
                (invoke cp "-a" #$torq-iree-src "third_party/iree")
                (make-writable "third_party/iree")
                (for-each
                 (lambda (src dir)
-                  (delete-file-recursively dir)
+                  (when (file-exists? dir)
+                    (delete-file-recursively dir))
                   (invoke cp "-a" src dir))
                 (list #$torq-llvm-project-src
                       #$torq-torch-mlir-src
@@ -268,7 +270,8 @@
                ;; nanobind + its one submodule (robin-map), assembled
                ;; here because FetchContent must find a complete tree.
                (let ((nb (string-append workdir "/nanobind")))
-                 (delete-file-recursively nb)
+                 (when (file-exists? nb)
+                   (delete-file-recursively nb))
                  (invoke cp "-a" #$nanobind-src nb)
                  (mkdir-p (string-append nb "/ext"))
                  (invoke cp "-a" #$robin-map-src
@@ -278,7 +281,8 @@
                ;; prebuilt cmodel and runtimes archives; the runtimes
                ;; archives are rebuilt from source in 'build and the
                ;; cmodel is not used at all (TORQ_ENABLE_SIMULATOR=OFF).
-               (delete-file-recursively "third_party/runtimes-prebuilt")
+               (when (file-exists? "third_party/runtimes-prebuilt")
+                 (delete-file-recursively "third_party/runtimes-prebuilt"))
                (mkdir-p "third_party/runtimes-prebuilt")
                (for-each delete-file
                  (find-files "third_party/torq-hw/cm" "libtorq_cm\\.a$"))
