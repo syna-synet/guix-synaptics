@@ -41,14 +41,21 @@ are rebuilt from source (see recipe).
 
 ## Session 2 (2026-11-25) outcomes
 
-- **The sandbox build is RUNNING and healthy** (as of ~23:25):
-  unpack/prepare/configure ALL PASS in the sandbox; build phase stage 1
-  (bundled clang, 3600 tasks) at ~42%, host-compiled by clang-13.
-  Expect ~2-2.5 h total (stage 1 ~40-60 min, runtimes ~10 min, full
-  build ~1-2 h, install). NOTE: sandbox host compiler is **clang-13**
-  (pinned guix `clang`), not the scratch's clang 22; python = 3.11,
-  numpy 1.26.4; cmake 4.1.3 (same as scratch). Log:
-  /tmp/torq-guix-build.log; per-attempt drv logs under /var/log/guix/.
+- **The sandbox build phase NOW COMPLETES END-TO-END** (4631/4631
+  tasks in the attempt of 2026-11-26 ~01:xx): unpack, prepare,
+  configure, build (stages 1-4 incl. both runtimes + tablegen pre-pass),
+  check (skipped) all pass. It failed only in the INSTALL phase
+  (missing string-suffix? module) — fixed: (ice-9 strcut) in the
+  builder guile (NOT (ice-9 strings); the host guile is different from
+  the builder guile!). A final rebuild was launched after that fix;
+  expect success unless install reveals more path surprises.
+  Sandbox facts: host compiler clang-13 (so NO -Wno-c2y-extensions —
+  clang-13 rejects it under IREE's -Werror; scratch's clang-22 keeps
+  it), python 3.11, numpy 1.26.4, cmake 4.1.3, lld required as an
+  input (runtimes toolchains -fuse-ld=lld; without it the
+  x86_64-unknown-elf try-compile falls to the gcc driver and cannot
+  find ld). Log: /tmp/torq-guix-build.log; drv logs under
+  /var/log/guix/drvs/.
 - **Source-tree packages are GONE** (per user suggestion): the 11
   sub-repo origins are referenced directly from the phases as gexp
   inputs (`#$torq-iree-src` etc. — bare-symbol escapes; `#$(sym)` is
