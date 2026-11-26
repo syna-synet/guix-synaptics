@@ -273,6 +273,7 @@
                  (when (file-exists? nb)
                    (delete-file-recursively nb))
                  (invoke cp "-a" #$nanobind-src nb)
+                 (make-writable nb)
                  ;; The nanobind checkout carries an empty (read-only)
                  ;; ext/robin_map placeholder for the submodule; replace
                  ;; it with the actual robin-map checkout.
@@ -280,8 +281,7 @@
                    (delete-file-recursively (string-append nb "/ext")))
                  (mkdir-p (string-append nb "/ext"))
                  (invoke cp "-a" #$robin-map-src
-                         (string-append nb "/ext/robin_map"))
-                 (make-writable nb))
+                         (string-append nb "/ext/robin_map")))
                ;; Delete the Git-LFS pointer files standing in for the
                ;; prebuilt cmodel and runtimes archives; the runtimes
                ;; archives are rebuilt from source in 'build and the
