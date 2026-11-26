@@ -40,7 +40,7 @@
             #~(let* ((src (assoc-ref %build-inputs "source"))
                      (out (assoc-ref %outputs "out")))
                 (mkdir-p (string-append out #$dst))
-                (copy-recursively src (string-append out #$dst))))))))
+                (copy-recursively src (string-append out #$dst))))))
 
 (define* (lower name
                 #:key (subdir #f)
