@@ -219,7 +219,7 @@
                        "-a" (assoc-ref %build-inputs "source") "src")
                (chdir "src")
                #t)))
-         (replace 'prepare
+         (add-after 'unpack 'prepare
            (lambda _
              (use-modules (guix build utils))
              (let* ((workdir (dirname (assoc-ref %outputs "out")))
