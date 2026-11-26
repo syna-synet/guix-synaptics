@@ -1,0 +1,79 @@
+I was given an SR200 and two repos which are cloned here, and a
+pointer to
+zephyr_srsdk_sr2xx/blob/main/boards/syna/astra_sr/sr257_rdk/doc/index.rst
+as the starting point.  I'm trying to flash my SSR200 with Zephyr
+RTOS.  I believe I will need a microSD, which I don't have right now,
+but I expect there will be a lot of work before I get to that point.
+My long term goal is to get this all packaged in GNU Guix, but as a
+first pass, it may be fine to hack with whatever needs to happen, even
+if that requires docker with Ubuntu.
+
+Begin work going through the starting point.  My goal here is to make
+a custom "profiler" image that can accept models and return profiling
+metrics.  It will likely be paired with processes running on an attach
+PC.  It might be possible to get a simple PoC without modifying the
+base image on the board.
+
+The host system you are building from is Guix (SR200 is an embedded
+system).  If there is a binary tool you are missing, you run them
+on-the-fly with e.g.:
+
+$ nc
+nc: command not found
+$ guix shell netcat-openbsd -- nc
+...
+
+packages you had trouble finding:
+arm-none-eabi-gcc: use arm-none-eabi-toolchain instead.  You might even be able to use e.g.:
+    guix shell --expression='((@ (gnu packages cross-base) cross-gcc) "arm-none-eabi")' -- arm-none-eabi-gcc --version
+pyftdi: use pip and venv to get from pipy.  Be sure to use --system-site-packages to keep packages from a wrapping guix shell.
+cmake: You said you needed <3.5.  I see version 3.31.10 cmake-minimal and cmake-minimal-cross.  Could those do the trick?
+
+There are two things I'd like to be able to do easily: to profile a model from a machine with no SR200 plugged in (i.e. by sending the request to one with one plugged in), and to do so WITH an SR200 plugged in.  Focus on the latter, but work towards a solution that lends itself to automating the former.  It would be nice if I could send the model and have it run on dummy input.  I wonder if that can be determined from the model file itself, or if the requester would need to specify input shapes.
+
+cd guix-synaptics
+
+There are two agents working on zephyr support.  One trying to build
+things in guix via west, and one trying to do a more guixy solution
+using guix-zephyr.
+
+Spuuport the second agent.  They are hacking in a build using
+../guix-zephyr that does NOT derive everything completely from source.
+Begin working on packaging torq compiler/runtime cleanly from source.
+Guix only has two ways to git clone a repo as part of a build: fully
+recursive and not recursive at all.  Use non-recursive clones when
+possible.  For builds that need source at a subdirectory, add a build
+phase that copies an origin gexp from a subrepo to the appropriate
+location in the build.
+
+Some good resources:
+guile docs: ~/.guix-home/profile/share/info/guile.info*.gz
+guix docs: ~/.config/guix/current/share/info/guix.info*.gz
+
+You can get the source of a package with "guix build -S <>"
+
+See ../guix-zephyr/tools/scheme-paren-check.py for a tool to correct
+paren mismatches.
+
+Main build goal: https://github.com/synaptics-torq/torq-compiler.git
+Core dependency: https://github.com/synaptics-torq/iree.git
+
+Note that llvm-project is packaged multiple times in guix main.  There
+should be some way to point iree to that, though you still may need to
+package a specific commit of it.  Other subrepos likely need to be at
+a specific path
+
+In the main torq package variant, don't hack any binaries to "just
+work".  In fact, delete any you find.  A notable case: I believe there
+are cmodel binaries for the compiler/runtime in torq that are used for
+tests to simulate the silicon.  Those should be avoided entirely, so
+tests that require it should be disabled so the build can finish.
+Lets make three torq variants: the main (foss) one as described above,
+a proprietary one that builds from the source at
+~/tmp/torq-hw-11-03-2026.tgz, and a third one that hacks in static
+binaries.  Call these torq-foss (also called just torq),
+torq-proprietary, and torq-hack (resp.).  Focus on torq-foss for now,
+then torq-proprietary so we can run test suites.
+
+Take note of scripts/checkout_submodules.sh to understand which git
+submodules are necessary.
