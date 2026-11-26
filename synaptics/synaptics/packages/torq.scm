@@ -516,8 +516,10 @@
              ;; Assemble the outputs from the build tree (mirrors the
              ;; 2.3.1 release wheel layouts, without the
              ;; cmodel/simulator artifacts).
-             (use-modules (guix build utils) (ice-9 ftw)
-                          (ice-9 rdelim) (ice-9 strcut))
+             ;; Note: no string-module import: string-suffix?/
+             ;; string-contains are primitives in the builder guile, and
+             ;; (ice-9 strcut)/(ice-9 strings) are NOT in its module set.
+             (use-modules (guix build utils) (ice-9 ftw) (ice-9 rdelim))
              (let* ((out (assoc-ref %outputs "out"))
                     (release (assoc-ref %outputs "release"))
                     (workdir (getenv "NIX_BUILD_TOP"))
