@@ -194,10 +194,10 @@
        "-DIREE_BUILD_PYTHON_BINDINGS=ON"
        "-DIREE_BUILD_TESTS=OFF"
        "-DIREE_BUILD_SAMPLES=OFF"
-       ;; google/benchmark unconditionally adds -pedantic-errors and uses
-       ;; __COUNTER__ (a C2y extension clang 22 warns about); silence just
-       ;; that warning.
-       "-DCMAKE_CXX_FLAGS=-Wno-c2y-extensions"
+       ;; NB: the scratch (host-clang-22) recipe also passes
+       ;; -DCMAKE_CXX_FLAGS=-Wno-c2y-extensions (benchmark's __COUNTER__
+       ;; warns there); the sandbox's clang-13 predates that warning and
+       ;; rejects the flag under IREE's -Werror, so it is omitted here.
        ;; No cmodel/simulator: do not build the torq_rt_cm cmodel tool or
        ;; link the (prebuilt) coralnpu-mpact simulator.
        "-DTORQ_ENABLE_SIMULATOR=OFF"
