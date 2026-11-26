@@ -517,7 +517,7 @@
              ;; 2.3.1 release wheel layouts, without the
              ;; cmodel/simulator artifacts).
              (use-modules (guix build utils) (ice-9 ftw)
-                          (ice-9 rdelim) (ice-9 strings))
+                          (ice-9 rdelim) (ice-9 strcut))
              (let* ((out (assoc-ref %outputs "out"))
                     (release (assoc-ref %outputs "release"))
                     (workdir (getenv "NIX_BUILD_TOP"))
