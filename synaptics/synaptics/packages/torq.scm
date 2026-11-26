@@ -233,13 +233,22 @@
              (let* ((workdir (dirname (assoc-ref %outputs "out")))
                     (tp "third_party/iree/third_party")
                     (cp (string-append (assoc-ref %build-inputs "coreutils")
-                                       "/bin/cp")))
+                                       "/bin/cp"))
+                    (make-writable
+                     (lambda (dir)
+                       (for-each (lambda (f)
+                                   (false-if-exception
+                                    (make-file-writable f)))
+                                 (find-files dir #:directories? #t)))))
                ;; The IREE fork, then its non-recursive sub-repos (guix
                ;; git-fetch does not recurse into submodules; each
-               ;; checkout is a gexp input of this phase).
+               ;; checkout is a gexp input of this phase).  Store copies
+               ;; are read-only, so each freshly copied tree is made
+               ;; writable before anything is written into it.
                (delete-file-recursively "third_party/iree")
                (mkdir-p "third_party")
                (invoke cp "-a" #$torq-iree-src "third_party/iree")
+               (make-writable "third_party/iree")
                (for-each
                 (lambda (src dir)
                   (delete-file-recursively dir)
@@ -263,7 +272,8 @@
                  (invoke cp "-a" #$nanobind-src nb)
                  (mkdir-p (string-append nb "/ext"))
                  (invoke cp "-a" #$robin-map-src
-                         (string-append nb "/ext/robin_map")))
+                         (string-append nb "/ext/robin_map"))
+                 (make-writable nb))
                ;; Delete the Git-LFS pointer files standing in for the
                ;; prebuilt cmodel and runtimes archives; the runtimes
                ;; archives are rebuilt from source in 'build and the
