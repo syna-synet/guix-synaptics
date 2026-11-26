@@ -266,8 +266,8 @@
                  (find-files "third_party/torq-hw/cm" "libtorq_cm\\.a$"))
                #t)))
          (replace 'configure
-           (lambda #:key outputs (configure-flags '()) generator build-type
-                           tests? #:allow-other-keys
+           (lambda* (#:key outputs (configure-flags '()) generator build-type
+                           tests? #:allow-other-keys)
              (use-modules (guix build utils) (ice-9 rdelim))
              (let* ((workdir (dirname (assoc-ref outputs "out")))
                     (rpath-file (string-append workdir "/store-rpath.txt"))
