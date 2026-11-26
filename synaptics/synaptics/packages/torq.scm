@@ -173,6 +173,12 @@
     (arguments
      (list
       #:tests? #f
+      ;; The out output is a self-referential FHS tree (bin/ needs
+      ;; ../lib/libIREECompiler.so, which is not a store path), so the
+      ;; store-strict runpath validation would (correctly) reject it;
+      ;; runtime correctness is handled by the 'install phase's
+      ;; $ORIGIN-based rpath patching instead.
+      #:validate-runpath? #f
       #:generator "Ninja"
       #:configure-flags
       #~(list
@@ -519,7 +525,8 @@
              ;; Note: no string-module import: string-suffix?/
              ;; string-contains are primitives in the builder guile, and
              ;; (ice-9 strcut)/(ice-9 strings) are NOT in its module set.
-             (use-modules (guix build utils) (ice-9 ftw) (ice-9 rdelim))
+             (use-modules (guix build utils) (ice-9 ftw) (ice-9 rdelim)
+                          (ice-9 popen))
              (let* ((out (assoc-ref %outputs "out"))
                     (release (assoc-ref %outputs "release"))
                     (workdir (getenv "NIX_BUILD_TOP"))
@@ -536,13 +543,15 @@
                                    read-line))
                     (python3 (string-append (assoc-ref %build-inputs "python")
                                             "/bin/python3"))
+                    ;; open-pipe* captures the child's stdout; invoke/
+                    ;; system* does not (it writes to the build log), so
+                    ;; the with-output-to-port form silently returned "".
                     (python-version
-                     (let ((port (open-output-string)))
-                       (with-output-to-port port
-                         (lambda ()
-                           (invoke python3 "-c"
-                                   "import sys; print('.'.join(map(str, sys.version_info[:2])))")))
-                       (get-output-string port)))
+                     (let ((port (open-pipe* OPEN_READ python3 "-c"
+                                             "import sys; print('.'.join(map(str, sys.version_info[:2])))")))
+                       (let ((s (read-line port)))
+                         (close-pipe port)
+                         s)))
                     (pydir (string-append out "/lib/python"
                                           python-version "/site-packages")))
                (define (python-tree build-dir)
@@ -552,35 +561,27 @@
                  ;; -rL: torq python files are symlinks into the source
                  ;; tree (they would dangle after the build dir is gone).
                  (invoke cp "-rL" (string-append src "/.") dst))
-               (define (elf-patch-rpath file extra)
+               (define (elf-patch-rpath file origin-part)
                  (invoke patchelf "--set-rpath"
-                         (string-append "$ORIGIN"
-                                        (if extra (string-append ":" extra) "")
-                                        ":" store-rpath)
+                         (if origin-part
+                             (string-append origin-part ":" store-rpath)
+                             store-rpath)
                          file))
-               (define (fix-rpaths dirs extra)
-                 ;; Rewrite build-tree rpaths on the shared libraries and
-                 ;; tools we keep.  $ORIGIN (+ optional sibling lib dir)
-                 ;; covers libIREECompiler.so; the probed store rpath
-                 ;; covers libstdc++/glibc.  In these directories every
-                 ;; extension-less file is an executable and every
-                 ;; "*.so" file a shared library (find-files matches the
-                 ;; regex against the basename).
-                 (for-each
-                  (lambda (dir)
-                    (when (directory-exists? dir)
-                      (for-each (lambda (f) (elf-patch-rpath f extra))
-                                (find-files dir
-                                            (lambda (file stat)
-                                              (let ((b (basename file)))
-                                                (or (string-suffix? ".so" b)
-                                                    (not (string-contains b ".")))))))))
-                  dirs))
-               (define (tool-dirs root)
-                 (list (string-append root "/iree/compiler/_mlir_libs")
-                       (string-append root "/iree/_runtime_libs")
-                       (string-append root "/torq/_runtime_libs")
-                       (string-append root "/torq/_compiler_libs")))
+               (define (fix-rpaths dir origin-part)
+                 ;; Rewrite a build-tree rpath: the $ORIGIN-relative part
+                 ;; (mirroring the official 2.3.1 wheel's RUNPATH for this
+                 ;; directory's layout) finds libIREECompiler.so / the
+                 ;; runtime libs in the output tree; the probed store
+                 ;; rpath finds libstdc++/glibc.  In these directories
+                 ;; every extension-less file is an executable and every
+                 ;; "*.so" file a shared library.
+                 (when (directory-exists? dir)
+                   (for-each (lambda (f) (elf-patch-rpath f origin-part))
+                             (find-files dir
+                                         (lambda (file stat)
+                                           (let ((b (basename file)))
+                                             (or (string-suffix? ".so" b)
+                                                 (not (string-contains b ".")))))))))
                (mkdir-p (string-append out "/bin"))
                (mkdir-p (string-append out "/lib"))
                (mkdir-p pydir)
@@ -615,7 +616,8 @@
                  (when (file-exists? tf)
                    (mkdir-p (string-append pydir "/iree/tools"))
                    (invoke cp "-rL" tf (string-append pydir "/iree/tools/"))))
-               (invoke cp (string-append src "/requirements.txt") pydir "/")
+               (invoke cp (string-append src "/requirements.txt")
+                       (string-append pydir "/"))
                ;; --- tools ---
                ;; The compiler tools (iree-compile, ..., torq-compile) all
                ;; land in $IREE/tools/ in the build tree; torq-run-module
@@ -657,9 +659,12 @@
                                (string=? (basename f) "__pycache__"))
                              #:directories? #t))
                ;; --- release output (wheel contents layout) ---
-               (invoke cp "-rL" (string-append pydir "/iree") release "/")
-               (invoke cp "-rL" (string-append pydir "/torq") release "/")
-               (invoke cp (string-append pydir "/requirements.txt") release "/")
+               (invoke cp "-rL" (string-append pydir "/iree")
+                       (string-append release "/"))
+               (invoke cp "-rL" (string-append pydir "/torq")
+                       (string-append release "/"))
+               (invoke cp (string-append pydir "/requirements.txt")
+                       (string-append release "/"))
                ;; The firmware-side prepare_torq_release.cmake would
                ;; create these; do it here (relative links).
                (for-each
@@ -669,12 +674,27 @@
                 '("iree-compile" "iree-opt" "iree-link" "iree-lld"
                   "torq-compile"))
                ;; --- rpaths: build-tree binaries carry absolute build
-               ;; rpaths; rewrite them for the output layouts.
-               (fix-rpaths (list (string-append out "/bin")
-                                 (string-append out "/lib"))
-                           "../lib")
-               (fix-rpaths (tool-dirs pydir) #f)
-               (fix-rpaths (tool-dirs release) #f)
+               ;; rpaths; rewrite them for the output layouts.  The
+               ;; $ORIGIN parts mirror the official wheels (verified
+               ;; against the 2.3.1 release assets); the cmodel simulator
+               ;; paths the wheels carry are absent from our build
+               ;; (TORQ_ENABLE_SIMULATOR=OFF), so our tools' NEEDED lists
+               ;; resolve with just these parts + the store rpath.
+               ;; FHS out: tools find libIREECompiler.so in sibling lib/.
+               (fix-rpaths (string-append out "/bin") "$ORIGIN/../lib")
+               (fix-rpaths (string-append out "/lib") #f)
+               ;; Wheel-layout outputs (pydir and its release/ copy).
+               (for-each
+                (lambda (root)
+                  (fix-rpaths (string-append root "/iree/compiler/_mlir_libs")
+                              "$ORIGIN")
+                  (fix-rpaths (string-append root "/torq/_compiler_libs")
+                              "$ORIGIN/../../iree/compiler/_mlir_libs")
+                  (fix-rpaths (string-append root "/iree/_runtime_libs")
+                              "$ORIGIN")
+                  (fix-rpaths (string-append root "/torq/_runtime_libs")
+                              "$ORIGIN/../../iree/_runtime_libs"))
+                (list pydir release))
                #t))))))
     (native-inputs
      (list clang            ; host compiler (release configure_build.sh)
