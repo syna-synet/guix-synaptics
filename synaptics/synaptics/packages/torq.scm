@@ -329,8 +329,9 @@
                         " > " rpath-file))
                (let ((rpath (with-input-from-file rpath-file read-line)))
                  (apply default-configure
-                        #:outputs outputs
-                        #:configure-flags
+                        (list
+                         #:outputs outputs
+                         #:configure-flags
                         (append configure-flags
                                 (list
                                  (string-append
@@ -366,7 +367,7 @@
                                   #$libbacktrace-src)))
                         #:generator generator
                         #:build-type build-type
-                        #:tests? tests?)))))
+                        #:tests? tests?))))))
          (replace 'build
            (lambda _
              (use-modules (guix build utils) (ice-9 rdelim))
