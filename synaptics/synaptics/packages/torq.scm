@@ -301,7 +301,9 @@
          (replace 'configure
            (lambda* (#:key outputs (configure-flags '()) generator build-type
                            tests? #:allow-other-keys)
-             (use-modules (guix build utils) (ice-9 rdelim))
+             (use-modules (guix build utils)
+                          (guix build cmake-build-system)
+                          (ice-9 rdelim))
              (let* ((workdir (getenv "NIX_BUILD_TOP"))
                     (rpath-file (string-append workdir "/store-rpath.txt"))
                     (g++ (string-append (assoc-ref %build-inputs "gcc")
