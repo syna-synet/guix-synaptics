@@ -281,7 +281,16 @@
                    (delete-file-recursively (string-append nb "/ext")))
                  (mkdir-p (string-append nb "/ext"))
                  (invoke cp "-a" #$robin-map-src
-                         (string-append nb "/ext/robin_map")))
+                         (string-append nb "/ext/robin_map"))
+                 (make-writable nb))
+               ;; libbacktrace: IREE's libbacktrace CMakeLists runs
+               ;; configure_file in the source directory, so it needs a
+               ;; writable copy too.
+               (let ((lb (string-append workdir "/libbacktrace")))
+                 (when (file-exists? lb)
+                   (delete-file-recursively lb))
+                 (invoke cp "-a" #$libbacktrace-src lb)
+                 (make-writable lb))
                ;; Delete the Git-LFS pointer files standing in for the
                ;; prebuilt cmodel and runtimes archives; the runtimes
                ;; archives are rebuilt from source in 'build and the
@@ -364,7 +373,7 @@
                                   (string-append workdir "/nanobind"))
                                  (string-append
                                   "-DFETCHCONTENT_SOURCE_DIR_LIBBACKTRACE_SRC="
-                                  #$libbacktrace-src)))
+                                  (string-append workdir "/libbacktrace"))))
                         #:generator generator
                         #:build-type build-type
                         #:tests? tests?))))))
