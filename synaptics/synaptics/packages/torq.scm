@@ -676,6 +676,7 @@
                #t))))))
     (native-inputs
      (list clang            ; host compiler (release configure_build.sh)
+           lld              ; -fuse-ld=lld in the runtimes toolchain files
            gcc              ; g++ for the store-rpath probe
            binutils
            coreutils findutils
