@@ -23,7 +23,6 @@
 
 (define-module (synaptics build-system source-tree)
   #:use-module (guix packages)
-  #:use-module (guix utils)
   #:use-module (guix gexp)
   #:use-module (guix build-system)
   #:export (source-tree-build-system))
@@ -43,23 +42,22 @@
                 (copy-recursively src (string-append out #$dst)))))))
 
 (define* (lower name
-                #:key (subdir #f)
+                #:key (subdir #f) (source #f) (inputs '())
+                (outputs '("out")) (system #f)
                 #:allow-other-keys
                 #:rest arguments)
   "Return a bag for NAME, copying the source tree to
 /<SUBDIR or NAME> in the output.  The plain package name (SUBDIR) is
 used so that consumers can refer to a stable path; the build system
 otherwise names bags after the store file name."
-  (let ((args (strip-keyword-arguments '(#:subdir) arguments)))
-    (bag
-     (name name)
-     (system (assoc-ref args #:system))
-     (host-inputs (append (let ((source (assoc-ref args #:source)))
-                            (if source (list (cons "source" source)) '()))
-                          (or (assoc-ref args #:inputs) '())))
-     (outputs (or (assoc-ref args #:outputs) '("out")))
-     (build source-tree-build)
-     (arguments (list #:dst (string-append "/" (or subdir name)))))))
+  (bag
+   (name name)
+   (system system)
+   (host-inputs (append (if source (list (list "source" source)) '())
+                        inputs))
+   (outputs outputs)
+   (build source-tree-build)
+   (arguments (list #:dst (string-append "/" (or subdir name))))))
 
 (define source-tree-build-system
   (build-system

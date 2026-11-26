@@ -7,9 +7,9 @@
 ;;;                   bindings), built from source with its IREE fork.
 ;;;
 ;;; The sub-repositories of torq-compiler / iree are fetched as
-;;; *non-recursive* git checkouts (guix's git-fetch does not recurse
-;;; into submodules) and placed into the build by a 'prepare phase;
-;;; see the source-tree packages below.
+;;; *non-recursive* git origins (guix's git-fetch does not recurse into
+;;; submodules) and placed into the build by a 'prepare phase that
+;;; references them as gexp inputs; see the origin definitions below.
 ;;;
 ;;; The prebuilt cmodel/simulator binaries (the Git-LFS-tracked
 ;;; third_party/torq-hw/cm/x86_64-*/libtorq_cm.a cmodel archives, the
@@ -43,7 +43,6 @@
   #:use-module (guix utils)
   #:use-module (guix git-download)
   #:use-module (guix build-system cmake)
-  #:use-module (synaptics build-system source-tree)
   #:use-module (gnu packages)
   #:use-module (gnu packages base)
   #:use-module (gnu packages gcc)
@@ -59,17 +58,8 @@
   ;; LAST: its un-prefixed search-patch would otherwise be shadowed by
   ;; (gnu packages)' own search-patch (same error message!).
   #:use-module (synaptics packages)
-  #:export (torq-llvm-project
-            torq-torch-mlir
-            torq-stablehlo
-            torq-flatcc
-            torq-benchmark
-            torq-googletest
-            torq-iree
-            torq-robin-map
-            torq-nanobind
-            torq-libbacktrace
-            torq-compiler))
+  #:export (torq-compiler
+            torq-compiler-source))
 
 ;; Pinned revisions, matching the synaptics west manifest (torq group):
 ;; ws/synaptics/west.yml pins torq-compiler b090bbd2, which pins
@@ -90,196 +80,100 @@
 (define %robin-map-revision "4ec1bf19c6a96125ea22062f38c2cf5b958e448e")
 (define %libbacktrace-revision "b9e40069c0b47a722286b94eb5231f7f05c08713")
 
-;; --- Non-recursive source trees (sub-repo providers) ------------------
+;; --- Non-recursive sub-repo origins ------------------------------------
+;; Guix's git-fetch does not recurse into submodules, so the sub-repos of
+;; torq-compiler/IREE are fetched as standalone origins and placed into
+;; the build tree by the 'prepare phase (referenced as gexp inputs with
+;; #$(...), the same way a build phase can reference any origin).
 
-(define (source-tree-package name url revision synopsis hash-str)
-  (package
-    (name name)
-    (version (git-version "2.3.1" "0" revision))
-    (source
-     (origin
-       (method git-fetch)
-       (uri (git-reference
-             (url url)
-             (commit revision)))
-       (file-name (git-file-name name (git-version "2.3.1" "0" revision)))
-       (sha256 (base32 hash-str))))
-    (build-system source-tree-build-system)
-    ;; Place the tree at the stable path /<name> (the build system
-    ;; otherwise names it after the store file name).
-    (arguments (list #:subdir name))
-    (home-page url)
-    (synopsis synopsis)
-    (description synopsis)
-    (license license:asl2.0)))
+(define (torq-origin url name revision hash-str)
+  (origin
+    (method git-fetch)
+    (uri (git-reference (url url) (commit revision)))
+    (file-name (git-file-name name (git-version "2.3.1" "0" revision)))
+    (sha256 (base32 hash-str))))
 
-(define-public torq-llvm-project
-  (let ((revision %llvm-project-revision))
-    (package
-      (name "torq-llvm-project")
-      (version (git-version "2.3.1" "0" revision))
-      (source
-       (origin
-         (method git-fetch)
-         (uri (git-reference
-               (url "https://github.com/iree-org/llvm-project")
-               (commit revision)))
-         (file-name (git-file-name "torq-llvm-project"
-                                   (git-version "2.3.1" "0" revision)))
-         (sha256 (base32 "10fj6da0fwcfs1x3fvpnvasj3v0q5is3w3iq52ccmdmrqaff4k62"))))
-      (build-system source-tree-build-system)
-      (arguments (list #:subdir "torq-llvm-project"))
-      (home-page "https://github.com/iree-org/llvm-project")
-      (synopsis "LLVM/MLIR fork used by the Synaptics IREE fork")
-      (description "The iree-org/llvm-project checkout pinned by the
-Synaptics IREE fork.  Built inside the IREE tree; its runtimes/
-infrastructure is also used to build the freestanding compiler-rt and
-llvm-libc archives the TORQ compiler embeds.")
-      (license license:asl2.0))))
+(define torq-iree-src
+  (torq-origin "https://github.com/synaptics-torq/iree" "torq-iree"
+               %torq-iree-revision
+               "1h180xfndgxwbz17hb0l5lhgmxh7mrjg6iwgwvw5dl5xhv5nq9yn"))
 
-(define-public torq-iree
-  (let ((revision %torq-iree-revision))
-    (package
-      (name "torq-iree")
-      (version (git-version "2.3.1" "0" revision))
-      (source
-       (origin
-         (method git-fetch)
-         (uri (git-reference
-               (url "https://github.com/synaptics-torq/iree")
-               (commit revision)))
-         (file-name (git-file-name "torq-iree"
-                                   (git-version "2.3.1" "0" revision)))
-         (sha256 (base32 "1h180xfndgxwbz17hb0l5lhgmxh7mrjg6iwgwvw5dl5xhv5nq9yn"))))
-      (build-system source-tree-build-system)
-      (arguments (list #:subdir "torq-iree"))
-      (home-page "https://github.com/synaptics-torq/iree")
-      (synopsis "Synaptics IREE fork (TORQ compiler/runtime core)")
-      (description "Synaptics' fork of the IREE compiler/runtime, as
-pinned by torq-compiler 2.3.1.")
-      (license license:asl2.0))))
+(define torq-llvm-project-src
+  (torq-origin "https://github.com/iree-org/llvm-project" "torq-llvm-project"
+               %llvm-project-revision
+               "10fj6da0fwcfs1x3fvpnvasj3v0q5is3w3iq52ccmdmrqaff4k62"))
 
-;; torch-mlir / stablehlo are iree-org forks pinned by torq-iree.
-(define-public torq-torch-mlir
-  (source-tree-package "torq-torch-mlir"
-    "https://github.com/iree-org/torch-mlir" %torch-mlir-revision
-    "torch-mlir (iree-org fork) for the IREE Torch input dialect"
-    "15sc47ikqgfnwk7djci7mr9847dpabwng8vmllh5m0alnbryi73z"))
+(define torq-torch-mlir-src
+  (torq-origin "https://github.com/iree-org/torch-mlir" "torq-torch-mlir"
+               %torch-mlir-revision
+               "15sc47ikqgfnwk7djci7mr9847dpabwng8vmllh5m0alnbryi73z"))
 
-(define-public torq-stablehlo
-  (source-tree-package "torq-stablehlo"
-    "https://github.com/iree-org/stablehlo" %stablehlo-revision
-    "StableHLO (iree-org fork) for the IREE StableHLO input dialect"
-    "0lnhiilcr1kkcq9k0dazngn2q6w3yj201ll5gld3331gkq1kv5za"))
+(define torq-stablehlo-src
+  (torq-origin "https://github.com/iree-org/stablehlo" "torq-stablehlo"
+               %stablehlo-revision
+               "0lnhiilcr1kkcq9k0dazngn2q6w3yj201ll5gld3331gkq1kv5za"))
 
-(define-public torq-flatcc
-  (source-tree-package "torq-flatcc"
-    "https://github.com/dvidelabs/flatcc" %flatcc-revision
-    "flatcc FlatBuffers C compiler/runtime for IREE module parsing"
-    "05lh6d0mz456j6bvphqg95xsy0c4mr0l2w33zr2rn3aqyd77srms"))
+(define torq-flatcc-src
+  (torq-origin "https://github.com/dvidelabs/flatcc" "torq-flatcc"
+               %flatcc-revision
+               "05lh6d0mz456j6bvphqg95xsy0c4mr0l2w33zr2rn3aqyd77srms"))
 
-(define-public torq-benchmark
-  (source-tree-package "torq-benchmark"
-    "https://github.com/google/benchmark" %benchmark-revision
-    "google/benchmark for IREE runtime benchmarks"
-    "1f1hm7cyb5zs8r8395c64yla18ic0wgcmamis7vc2ln0547w3zkp"))
+(define torq-benchmark-src
+  (torq-origin "https://github.com/google/benchmark" "torq-benchmark"
+               %benchmark-revision
+               "1f1hm7cyb5zs8r8395c64yla18ic0wgcmamis7vc2ln0547w3zkp"))
 
-(define-public torq-googletest
-  (let ((pkg (source-tree-package "torq-googletest"
-                "https://github.com/google/googletest" %googletest-revision
-                "google/googletest (referenced by the IREE build tree)"
-                "0qc2ap9d8mnw052fm2nmg1m21fh7jjjkjlgyjbigm0ws9vh8aizj")))
-    (package (inherit pkg) (license license:bsd-3))))
+(define torq-googletest-src
+  (torq-origin "https://github.com/google/googletest" "torq-googletest"
+               %googletest-revision
+               "0qc2ap9d8mnw052fm2nmg1m21fh7jjjkjlgyjbigm0ws9vh8aizj"))
 
-;; --- Configure-time FetchContent pins, pre-seeded from source ----------
-;; IREE FetchContent-clones nanobind (python bindings) and libbacktrace
-;; from GitHub at configure time; we point FETCHCONTENT_SOURCE_DIR_* at
-;; these sources instead (sandboxed builds have no network).
+;; Configure-time FetchContent pins of the IREE fork (no network in the
+;; build sandbox, so they are pre-seeded from these origins).
+(define nanobind-src
+  (origin
+    (method git-fetch)
+    (uri (git-reference (url "https://github.com/wjakob/nanobind")
+                        (commit %nanobind-revision)))
+    (file-name (git-file-name "nanobind"
+                              (string-append "2.9.0-"
+                                             (string-take %nanobind-revision 8))))
+    (sha256 (base32 "0cwzq12jmvki1a2fiqj4gw3xxnx40g9vgak99gn9qbkr7z2h78cq"))))
 
-(define-public torq-robin-map
-  (let ((pkg (source-tree-package "torq-robin-map"
-                "https://github.com/Tessil/robin-map" %robin-map-revision
-                "robin-map (nanobind's only submodule, header-only)"
-                "1h56b58d9jiqk1i47qw4cj9cnz9sij9j7nxg62m3pld2mn532j0y")))
-    (package (inherit pkg) (license license:expat))))
+(define robin-map-src
+  (torq-origin "https://github.com/Tessil/robin-map" "robin-map"
+               %robin-map-revision
+               "1h56b58d9jiqk1i47qw4cj9cnz9sij9j7nxg62m3pld2mn532j0y"))
 
-(define-public torq-nanobind
-  (let ((revision %nanobind-revision))
-    (package
-      (name "torq-nanobind")
-      (version "2.9.0")
-      (source
-       (origin
-         (method git-fetch)
-         (uri (git-reference
-               (url "https://github.com/wjakob/nanobind")
-               (commit revision)))
-         (file-name (git-file-name "torq-nanobind"
-                                   (string-append version "-" (string-take revision 8))))
-         (sha256 (base32 "0cwzq12jmvki1a2fiqj4gw3xxnx40g9vgak99gn9qbkr7z2h78cq"))))
-      (build-system source-tree-build-system)
-      (inputs (list torq-robin-map))
-      (home-page "https://github.com/wjakob/nanobind")
-      (arguments
-       (list
-        #:subdir "torq-nanobind"
-        #:phases
-        #~(modify-phases %standard-phases
-            (add-after 'install 'place-robin-map
-              (lambda _
-                ;; nanobind's one submodule, header-only.
-                (use-modules (guix build utils))
-                (let* ((out (assoc-ref %outputs "out"))
-                       (nb (string-append out "/torq-nanobind"))
-                       (rm (string-append (assoc-ref %build-inputs "torq-robin-map")
-                                          "/torq-robin-map")))
-                  ;; ext/ may not exist: the nanobind checkout's only
-                  ;; subdirectory (ext/robin_map, a submodule) is empty in a
-                  ;; non-recursive fetch and empty dirs don't survive the
-                  ;; copy to the store.
-                  (when (file-exists? (string-append nb "/ext"))
-                    (delete-file-recursively (string-append nb "/ext")))
-                  (mkdir-p (string-append nb "/ext"))
-                  (invoke (string-append (assoc-ref %build-inputs "coreutils")
-                                         "/bin/cp")
-                          "-a" rm (string-append nb "/ext/robin_map"))
-                  #t))))))
-      (synopsis "nanobind v2.9.0, the IREE python-bindings pin")
-      (description "nanobind v2.9.0, the commit the Synaptics IREE fork
-FetchContent-pins for the compiler/runtime python bindings.  Its single
-submodule (robin-map) is provided by torq-robin-map and merged into the
-output so the tree is complete.")
-      (license license:expat))))
-
-(define-public torq-libbacktrace
-  (let ((pkg (source-tree-package "torq-libbacktrace"
-                "https://github.com/ianlancetaylor/libbacktrace" %libbacktrace-revision
-                "libbacktrace (IREE's FetchContent pin for stack traces)"
-                "1vnir7n6jqaiq10rihf16n6qw9ph0dwkrdyyb1p3wb9n303gfbdy")))
-    (package (inherit pkg) (license license:bsd-3))))
+(define libbacktrace-src
+  (torq-origin "https://github.com/ianlancetaylor/libbacktrace" "libbacktrace"
+               %libbacktrace-revision
+               "1vnir7n6jqaiq10rihf16n6qw9ph0dwkrdyyb1p3wb9n303gfbdy"))
 
 ;; --- The TORQ compiler/runtime host build ------------------------------
 
+
+(define torq-compiler-source
+  (origin
+    (method git-fetch)
+    (uri (git-reference
+          (url "https://github.com/synaptics-torq/torq-compiler")
+          (commit %torq-compiler-revision)))
+    (file-name "torq-compiler-2.3.1")
+    (sha256 (base32 "1xc4fkxrlf5fkarxg30q0l6kxrs2v0rdjizxikl7w4ki8hbwk5jb"))
+    (patches (search-patches "torq-tools-link-order.patch"))))
 
 (define-public torq-compiler
   (package
     (name "torq-compiler")
     (version "2.3.1")
-    (source
-     (origin
-       (method git-fetch)
-       (uri (git-reference
-             (url "https://github.com/synaptics-torq/torq-compiler")
-             (commit %torq-compiler-revision)))
-       (file-name (git-file-name name version))
-       (sha256 (base32 "1xc4fkxrlf5fkarxg30q0l6kxrs2v0rdjizxikl7w4ki8hbwk5jb"))
-       (patches (search-patches "torq-tools-link-order.patch"))))
+    (source torq-compiler-source)
     (build-system cmake-build-system)
+    (outputs '("out" "release"))
     (arguments
      (list
       #:tests? #f
       #:generator "Ninja"
-      #:outputs '("out" "release")
       #:configure-flags
       (list
        ;; Host build type of the 2.3.1 release (scripts/configure_build.sh).
@@ -328,22 +222,40 @@ output so the tree is complete.")
          (replace 'prepare
            (lambda _
              (use-modules (guix build utils))
-             (let* ((tp "third_party/iree/third_party")
+             (let* ((workdir (dirname (assoc-ref %outputs "out")))
+                    (tp "third_party/iree/third_party")
                     (cp (string-append (assoc-ref %build-inputs "coreutils")
                                        "/bin/cp")))
-               ;; Place the non-recursive sub-repo checkouts.
+               ;; The IREE fork, then its non-recursive sub-repos (guix
+               ;; git-fetch does not recurse into submodules; each
+               ;; checkout is a gexp input of this phase).
+               (delete-file-recursively "third_party/iree")
+               (mkdir-p "third_party")
+               (invoke cp "-a" #$torq-iree-src "third_party/iree")
                (for-each
-                (lambda (input dir)
-                  (delete-file-recursively (string-append tp "/" dir))
-                  (mkdir-p (dirname (string-append tp "/" dir)))
-                  (invoke cp "-a" (string-append (assoc-ref %build-inputs input)
-                                                 "/" input)
-                          (string-append tp "/" dir)))
-                '("torq-llvm-project" "torq-torch-mlir"
-                  "torq-stablehlo" "torq-flatcc" "torq-benchmark"
-                  "torq-googletest")
-                '("llvm-project" "torch-mlir" "stablehlo"
-                  "flatcc" "benchmark" "googletest"))
+                (lambda (src dir)
+                  (delete-file-recursively dir)
+                  (invoke cp "-a" src dir))
+                (list #$torq-llvm-project-src
+                      #$torq-torch-mlir-src
+                      #$torq-stablehlo-src
+                      #$torq-flatcc-src
+                      #$torq-benchmark-src
+                      #$torq-googletest-src)
+                (list (string-append tp "/llvm-project")
+                      (string-append tp "/torch-mlir")
+                      (string-append tp "/stablehlo")
+                      (string-append tp "/flatcc")
+                      (string-append tp "/benchmark")
+                      (string-append tp "/googletest")))
+               ;; nanobind + its one submodule (robin-map), assembled
+               ;; here because FetchContent must find a complete tree.
+               (let ((nb (string-append workdir "/nanobind")))
+                 (delete-file-recursively nb)
+                 (invoke cp "-a" #$nanobind-src nb)
+                 (mkdir-p (string-append nb "/ext"))
+                 (invoke cp "-a" #$robin-map-src
+                         (string-append nb "/ext/robin_map")))
                ;; Delete the Git-LFS pointer files standing in for the
                ;; prebuilt cmodel and runtimes archives; the runtimes
                ;; archives are rebuilt from source in 'build and the
@@ -402,18 +314,17 @@ output so the tree is complete.")
                                    "/bin/python3"))
                                  ;; Pre-seed IREE's configure-time
                                  ;; FetchContent downloads from the
-                                 ;; (non-recursive) source packages
-                                 ;; instead of cloning GitHub.
+                                 ;; (non-recursive) origins instead of
+                                 ;; cloning GitHub: nanobind is the tree
+                                 ;; assembled in 'prepare (with robin-map
+                                 ;; under ext/), libbacktrace is fetched
+                                 ;; as a gexp input here.
                                  (string-append
                                   "-DFETCHCONTENT_SOURCE_DIR_NANOBIND="
-                                  (string-append (assoc-ref %build-inputs
-                                                            "torq-nanobind")
-                                                 "/torq-nanobind"))
+                                  (string-append workdir "/nanobind"))
                                  (string-append
                                   "-DFETCHCONTENT_SOURCE_DIR_LIBBACKTRACE_SRC="
-                                  (string-append (assoc-ref %build-inputs
-                                                            "torq-libbacktrace")
-                                                 "/torq-libbacktrace"))))
+                                  #$libbacktrace-src)))
                         #:generator generator
                         #:build-type build-type
                         #:tests? tests?)))))
@@ -725,15 +636,6 @@ output so the tree is complete.")
                                                   ; codegen in the runtimes
                                                   ; sub-builds
            patchelf))
-    (inputs (list torq-iree
-                  torq-llvm-project
-                  torq-torch-mlir
-                  torq-stablehlo
-                  torq-flatcc
-                  torq-benchmark
-                  torq-googletest
-                  torq-nanobind
-                  torq-libbacktrace))
     (home-page "https://github.com/synaptics-torq/torq-compiler")
     (synopsis "Synaptics TORQ NPU compiler and runtime host tools")
     (description "Source build of the Synaptics TORQ 2.3.1 compiler and
