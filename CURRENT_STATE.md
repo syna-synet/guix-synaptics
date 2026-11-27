@@ -1,10 +1,64 @@
 # CURRENT_STATE — guix-synaptics: TORQ compiler/runtime from source
 
-_Last updated: 2026-11-26 ~16:00. **Sandbox build relaunched** (drv
-`0rzsfr415mwn5z84q2c6v2088169s3i8`, log `/tmp/torq-guix-build.log`,
-nohup). The install phase was dress-rehearsed end-to-end in the
-builder guile against the finished scratch tree; five real bugs found
-and fixed. Read top to bottom before continuing._
+_Last updated: 2026-11-26 ~23:10. **BUILD SUCCEEDED + VERIFIED END-TO-END.**
+Store paths: out = `x9i7536qfqipyp8ijsai3gilg06r6vjk-torq-compiler-2.3.1`,
+release = `7b5ibpb0smfk3nhwdza8gcmrklh1mm92-torq-compiler-2.3.1-release`
+(python-3.11.14 + numpy-1.26.4 + ml-dtypes-0.5.3 all in store). Read top to
+bottom before continuing._
+
+## ✅ torq-foss STATUS: DONE (2026-11-26)
+
+`./scripts/tm.sh build torq-compiler` succeeded (~7h wall incl. channel
+fetch; build phase ~5.5h). Verified against the outputs:
+
+- out/: 16 tools in bin/ (all run), lib/libIREECompiler.so,
+  lib/python3.11/site-packages/{iree,torq,requirements.txt}.
+- release/: 298 files + 5 firmware symlinks; file-list diff vs the
+  official wheels (cp-normalized) is EXACTLY the documented expectation:
+  + torq_compile_python_tool, + requirements.txt; −
+  libcoralnpu_simulator_mpact.so (cmodel), − _package_test.py.
+- RUNPATHs byte-match the wheel design (+ probed store rpath:
+  glibc-2.41 yj053cys…, gcc-14.3.0-lib lyk51h6j…).
+- All ELFs PT_GNU_STACK RW (execstack clear worked on the real build).
+- python: `import iree.compiler, iree.runtime, torq.compiler,
+  torq.runtime` OK in BOTH layouts (needs numpy + ml_dtypes on
+  PYTHONPATH — ml_dtypes is the canonical pinned-guix
+  python-ml-dtypes 0.5.3, substituted from bordeaux; my port attempt was
+  redundant and deleted).
+- **E2E PROOF**: `iree.compiler.compile_str(mlir,
+  target_backends=["llvm-cpu"])` → 12.7KB vmfb →
+  `iree.runtime.load_vm_flatbuffer(vmfb, driver="local-task")` →
+  `mod["main"]()` → correct 2x3xf32 tensor. Compiler+runtime fully
+  functional from source.
+
+### Python API of this 2.3.1 fork (for the profiler work)
+
+- compile: `iree.compiler.compile_str` / `compile_file` (NOT
+  `iree.compiler.compile` — that name doesn't exist here).
+- run: `iree.runtime.load_vm_flatbuffer(vmfb, driver="local-task")`
+  → `BoundModule`; call via `mod["func_name"](...)`; returns numpy
+  arrays directly (no .as_numpy()). `driver`/`backend` is REQUIRED.
+  SystemContext: `Config(driver_name=...)`,
+  `SystemContext(vm_modules=[raw VmModule], config=...)`,
+  `add_vm_modules` on a DYNAMIC context (vm_modules=None).
+- **torq.runtime profiler API**: `InferenceRunner`,
+  `VMFBInferenceRunner`, `run_vmfb`, `profile_vmfb_inference_time`,
+  `profile_vmfb_resources` ← the user's long-term goal hooks.
+
+### Next steps (in order)
+
+1. **Integration** with the guix-zephyr agent — full handoff doc in
+   `docs/integration-guix-zephyr.md` (channel import, release-output
+   input idiom `(list synaptics-torq:torq-compiler "release")` →
+   %build-inputs key `"torq-compiler:release"`, EEXIST symlink guard,
+   keep their PT_INTERP fold, drop the two wheel packages).
+   Their profiler (zephyr-npu-profiler-sr257-rdk-cm85) is already
+   working on the wheel-based bundle — swapping to the release output
+   is the drop-in.
+2. **torq-proprietary variant** (design scouted, see section below):
+   `~/tmp/torq-hw-11-03-2026.tgz` overlay + `-DCMODEL_SRC_DIR` +
+   `TORQ_ENABLE_SIMULATOR=ON` → cmodel from source → test suites.
+3. torq-hack variant (deferred; static binaries — only if asked).
 
 ## Who/what
 
@@ -152,7 +206,7 @@ path, builder guile path, and env) runs
 - ctypes dlopen of _ireeDialects/_mlir/_runtime .so's resolves via
   $ORIGIN.
 
-## STATUS (2026-11-26 ~16:00)
+## STATUS (2026-11-26 ~16:00) — SUPERSEDED (build succeeded; see top)
 
 - **Full sandbox build relaunched**: `./scripts/tm.sh build
   torq-compiler` (nohup, /tmp/torq-guix-build.log). New drv
@@ -271,21 +325,7 @@ Planned packaging (after torq-foss succeeds):
   verify — TORQ_ENABLE_CORALNPU_SIMULATOR is a separate option,
   default OFF).
 
-## Next steps (in order)
-
-1. **Watch the build**: `tail -f /tmp/torq-guix-build.log` (or the drv
-   log under /var/log/guix/drvs/0r/). Expect install, then the standard
-   post-phases (patch-shebangs, strip, validate-runpath[off],
-   validate-documentation-location, make-dynamic-linker-cache,
-   install-license-files[no-op], reset-gzip-timestamps,
-   compress-documentation) on `out` only.
-2. **Verify outputs** (list above). If python import needs ml_dtypes:
-   it's a requirements.txt runtime dep — for the profiler PoC, import
-   works without it unless a code path touches it (the 2.3.1 wheels
-   list it in requirements.txt too).
-3. **Integration with guix-zephyr agent** (see STATUS).
-4. Longer term: torq-proprietary variant (~/tmp/torq-hw-11-03-2026.tgz),
-   then torq-hack variant, per AGENTS.md.
+## Next steps — SUPERSEDED by the top section (build succeeded 2026-11-26 ~23:00).
 
 ## Scratch state (unchanged except additions)
 
