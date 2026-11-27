@@ -232,6 +232,45 @@ Builder guile 3.0.9 `aqpggy9i…` (wrapper `ccxagad0…`):
   per-dir wheel-matching rpaths; #:validate-runpath? #f
 - 3f383e6 install: --clear-execstack on all patched ELFs
 
+## torq-proprietary variant — design (scouted 2026-11-26, not started)
+
+Source delivery: `~/tmp/torq-hw-11-03-2026.tgz` (5 MB, REV 2584,
+"torq_sw_2024_1212"; contains .git — skip it; also has AppleDouble
+`._*` junk — exclude).
+
+**The public repo already has the source-cmodel hook**:
+`third_party/torq-hw/cm/CMakeLists.txt` — with empty
+`CMODEL_SRC_DIR` it consumes the per-host prebuilt `libtorq_cm.a`
+(the LFS binaries we exclude); with `-DCMODEL_SRC_DIR=<dir>` it
+compiles the cmodel from `<dir>/{css,nss,top}/src/*.c` against
+`../reg` (flags `-w -g -O0 -UNDEBUG`). Top-level CMakeLists always
+`add_subdirectory` ct/, cm/, rt/; `TORQ_ENABLE_SIMULATOR` (default
+ON) makes rt/ build the `torq_rt_cm` executable linking `torq_cm`.
+
+Tarball layout matches the hook: cm/top/inc/torq_cm.h ✓,
+cm/{css,nss,top}/src/*.c ✓, plus ct/ (desc_gen, newer than public),
+rt/ (sim+fpga runtime), css_sw/, common/reg/{240801,241005,250321},
+doc/, rename.py, REV. (Its own cm/CMakeLists.txt is a STANDALONE
+project — do NOT use it; keep the public glue CMakeLists.)
+
+Planned packaging (after torq-foss succeeds):
+- variant package `torq-proprietary` (inherit torq-foss, rename),
+- proprietary torq-hw delivered via `#(local-file
+  "/home/zacchae/tmp/torq-hw-11-03-2026.tgz")` gexp input (proprietary
+  delivery — no fetchable URL; local-file is honest here),
+- 'prepare overlay: extract tgz into workdir staging; copy
+  {css_sw,ct,rt,common,doc,REV,README*,rename.py} +
+  cm/{css,nss,top} over third_party/torq-hw, KEEPING public
+  cm/CMakeLists.txt + cm/torq_cm.h + reg/; delete the empty
+  cm/x86_64-{Linux,Darwin} dirs and any LFS pointers,
+- configure: TORQ_ENABLE_SIMULATOR=ON (drop the =OFF flag) +
+  `-DCMODEL_SRC_DIR=<src>/third_party/torq-hw/cm`,
+- goal per AGENTS.md: run the test suites (cmodel simulates
+  silicon) — IREE_BUILD_TESTS back to ON? decide then (tests may
+  need more inputs; the cmodel path also builds coralnpu-mpact?
+  verify — TORQ_ENABLE_CORALNPU_SIMULATOR is a separate option,
+  default OFF).
+
 ## Next steps (in order)
 
 1. **Watch the build**: `tail -f /tmp/torq-guix-build.log` (or the drv
