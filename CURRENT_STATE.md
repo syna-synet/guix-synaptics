@@ -1,10 +1,189 @@
 # CURRENT_STATE — guix-synaptics: TORQ compiler/runtime from source
 
-_Last updated: 2026-11-28 ~01:40. **AGENTS.md tasks 1–5 implemented;
-verification rebuild of torq-compiler in progress** (relaunched after the
-modularization refactor; prior outputs x9i7536q…/7b5ibpb0… remain valid
-references until the new build lands). Read top to bottom before
-continuing._
+_Last updated: 2026-11-29 ~01:55. **Repo MOVED to
+~/.synaptics/guix/guix-synaptics** (commit 2c168cd; old path
+~/.synaptics/zephyr/guix-synaptics is gone — a stray .stub file remains
+there, safe to delete).  User marked AGENTS.md tasks 1–3 Done, revised
+tasks 4–5, and added task 6.  I implemented 4–6 in the WORKING TREE —
+**one final code edit is pending** (torq.scm 'prepare), then commit →
+validate → full rebuild._
+
+## Session 5 (2026-11-29) — POWER-OFF HANDOFF (revised tasks 4–6)
+
+### Pending first actions (IN ORDER)
+
+1. **torq.scm 'prepare — the only remaining code change.**  It currently
+   holds a stale variant (an inline lambda containing
+   `#$(copy-sources %torq-sub-sources)` where copy-sources returned a
+   PAIRS list).  packages.scm's copy-sources was just rewritten to return
+   a **gexp** (unquoted lambda body + (ungexp pairs) escape).  Replace the
+   whole prepare entry with:
+       (add-after 'unpack 'prepare
+         ;; <short comment: %torq-sub-sources placement, cp -a + writable>
+         #$(copy-sources %torq-sub-sources))
+2. Syntax-check (parens, gexp-aware) + commit (message: tasks 4–6).
+3. `./scripts/tm.sh describe` (should pass; profile builds fine from the
+   new path — proven by this session's repl runs).
+4. `./scripts/tm.sh build -n torq-compiler`, then INSPECT the new builder
+   script (find it via the drv; ~64k chars):
+   - prepare must be a BARE `(lambda _ ...)` (code) whose for-each arg is
+     `(("third_party/iree" "/gnu/store/zv2i9qnh…-checkout") … "../nanobind" …
+     "/gnu/store/dbg1m5qq…-checkout") …)` pairs — NOT `(quote (lambda …))`;
+   - `src` refs = workdir"/source"; `top` = workdir"/build";
+   - `validate-runpath? #t`; 10 checkout inputs (see Reference paths).
+5. `./scripts/tm.sh build torq-iree torq-flatcc` — prove the NEW
+   trivial-build-system sub-packages actually build (not yet tested!).
+   Check the drv identity (fork-era stale same-name outputs exist — see
+   gotcha below).
+6. `nohup ./scripts/tm.sh build torq-compiler > /tmp/torq-guix-build.log
+   2>&1 &`  (~5.5 h).
+7. On completion: the build log must show `phase 'validate-runpath'
+   succeeded` (task 3, first real run of the enabled phase); diff out/ +
+   release/ file lists + key file hashes vs x9i7536q…/7b5ibpb0… (expect
+   content-identical: same sources/recipe); E2E smoke (python import +
+   compile_str→vmfb→local-task run, recipe in the 2026-11-26 section).
+8. Update CURRENT_STATE.md; the user manages the AGENTS.md Done labels.
+
+### Working-tree changes this session (UNCOMMITTED except AGENTS.md)
+
+- **synaptics/packages.scm**: `copy-sources` is now a FUNCTION returning
+  a gexp: unquoted lambda body, single `(ungexp pairs)` escape; pairs =
+  (PATH . ORIGIN) from (PATH . PACKAGE-or-origin) via 'package-source.
+- **synaptics/packages/torq.scm**:
+  - Task 5: custom source-tree build system DELETED; 7 sub-packages now
+    use `trivial-build-system` + shared `source-tree-arguments` (builder
+    = `copy-recursively (assoc-ref %build-inputs "source") (assoc-ref
+    %outputs "out")`).  Not cmake — the packages build nothing; they
+    publish the checkout as out/.
+  - Task 6: torq-nanobind / torq-robin-map / torq-libbacktrace packages
+    DROPPED (they are IREE FetchContent pins, not git submodules —
+    scripts/checkout_submodules.sh does not pull them); restored as bare
+    origins `nanobind-src` / `robin-map-src` / `libbacktrace-src`
+    (identical origins: file-names "nanobind-2.9.0-cc860b2b-checkout",
+    "robin-map-2.3.1-0.4ec1bf1-checkout",
+    "libbacktrace-2.3.1-0.b9e4006-checkout" → store checkouts reused).
+    Packaged set = exactly the script's submodules minus what the build
+    doesn't use (tracy, iree-turbine, tests/torq-model-configs).
+  - Task 4: custom 'unpack REMOVED — standard gnu 'unpack used (tree
+    fully writable: copy-recursively creates fresh 0755 dirs
+    (keep-permissions? #f) + built-in files-writable loop; the read-only
+    problem was self-inflicted by the old unpack's `cp -a`).  cmake's
+    out-of-source configure makes `../build` SIBLING of source, so
+    'build/'install now use workdir"/source" (was "/src") + workdir
+    "/build" (unchanged) — both sed-edits applied (the two
+    `(src (string-append workdir "/source"))` lines).
+  - %torq-sub-sources: 7 (path . package) + 3 (path . origin) pairs
+    (paths: "third_party/iree"…, "../nanobind",
+    "../nanobind/ext/robin_map", "../libbacktrace").
+- **AGENTS.md**: user's own edits (1–3 Done; 4, 5 revised; 6 added) —
+  don't revert.
+
+### Last failed build — root cause (SETTLED, verified empirically)
+
+`i1c09rdj…-torq-compiler-2.3.1` (previous design) died in 'prepare with
+"Wrong type to apply": the phase lambda arrived in the builder as
+`(quote (lambda _ …))` → evaluates to a LIST, not a procedure.  Cause:
+the programmatic gexp body was QUOTED — `(gexp '(lambda …))` — and the
+gexp macro adds its OWN quote (it does `#'exp` on the body) → double
+quote.  Settled gexp facts (pinned guix 6d5255de9 / guile 3.0.9):
+
+- `#~` body is DATA (the macro quotes it); `#$e` holes evaluate at LOWER
+  time (host); their VALUES are inlined into the final tree; file-like
+  values (origins/packages/store paths) lower to store paths.
+- Literal lambdas in the body survive as list data → written into the
+  builder script as CODE → evaluated in the builder → procedures.  That
+  is how every guix phase works; a phase VALUE returned by a helper is
+  the anti-pattern (writes as #<procedure> or, if quoted-tree, as
+  (quote …)).
+- Programmatic `(gexp BODY)`: BODY must be UNQUOTED; a runtime escape is
+  a literal `(ungexp expr)` node — expr evaluated in the runtime frame
+  where the gexp is constructed (let-bound locals work; see
+  with-build-variables).
+- A gexp VALUE as a `#$` input of an outer gexp merges (inner
+  gexp->sexp); `,#(...)` is NOT a splice (`#(` is a guile-3.0 opaque
+  object that quoted through unexpanded).
+- Proof: /tmp/gexpchain.scm — outer approx rendered
+  `(list (car (lambda _ (for-each … ((a . 1) (b . 2))) #t)))` — bare
+  lambda + embedded values.
+
+### gexp/lowering gotchas (settled earlier this session, still true)
+
+- guile 3.0.9 `lambda*` `#:rest` ALSO captures the NAMED keywords — that
+  is how cmake's bag arguments carry #:source to bag-build.
+- bag-build must return a DERIVATION (gexp->derivation), not a gexp
+  ("Wrong type to apply: #<gexp …>").
+- Pinned guix: `package-source` (NOT package-origin); the build-system
+  record has only name/description/lower fields (no actions/build).
+- Modern host guix (eikcaz fork 22d65f6) reads -C files via
+  `(load* FILE %safe-channel-bindings #:isolated? #t)` — no
+  define-module in scope there → the channel set file must be a plain
+  list AND non-.scm (the module union compiles every .scm in the channel
+  source) → `.guix-channels` (shepherd's convention).
+- search-patch: %patch-path = <fileset-root>/synaptics/patches (flatten).
+- gexp-inputs' fold/tree recurses into pair lists: (path . origin) pairs
+  in a rendered list lower the origins correctly (verified in builder).
+
+### Verification status
+
+- tm repl / profile builds from the NEW path: ✓ (many this session).
+- `tm.sh describe`: ✓ pre-move; re-run after the final edit (step 3).
+- `tm.sh build -n torq-compiler`: ✓ (previous design) — re-verify (step 4).
+- Sub-packages built ✓ ONLY under the OLD custom build system
+  (torq-nanobind ls0lsyr3…, torq-robin-map 218b39lc…, torq-libbacktrace
+  c2a97bz2…, torq-flatcc jqzflafig…).  NOT yet built under
+  trivial-build-system.
+- Full torq-compiler: FAILED in 'prepare (root cause above); rebuild
+  pending (step 6).
+- Task 3 evidence: 50/50 ELFs of x9i7536q… pass
+  validate-needed-in-runpath, 0 bogus RUNPATH entries ($ORIGIN-expanded
+  paths are store paths once the output is in the store).
+
+### Reference store paths
+
+- Old GOOD outputs (diff targets): out
+  x9i7536qfqipyp8ijsai3gilg06r6vjk-torq-compiler-2.3.1; release
+  7b5ibpb0smfk3nhwdza8gcmrklh1mm92-torq-compiler-2.3.1-release.
+- Checkouts (reused by the new design — identical file-names):
+  torq-compiler 0y5wi8xz…; iree zv2i9qnh…; llvm-project rm7iak70…;
+  torch-mlir 1fchvj2r…; stablehlo m4qvawcs…; flatcc yp03mnfg…;
+  benchmark 5w2m413r…; googletest 7ryv4id9…; nanobind dbg1m5qq…;
+  robin-map d5lbaidg…; libbacktrace qq7d1npym….
+- Fork-era STALE same-name outputs (cause of one "silent success": a
+  sub-package build resolved to an old drv): 9h8g8v…-torq-nanobind-2.9.0,
+  p7b9h1l0…-torq-robin-map-2.3.1-0.4ec1bf1 (share/-layout,
+  copy-build-system, Nov-25 experiment).  Verify drv→output identity,
+  not just exit status.
+
+### Housekeeping
+
+- ~/.synaptics/zephyr/guix-synaptics: only my .stub file (un-sticks the
+  bash tool's pinned cwd) — delete when the harness restarts.
+- /tmp/old-layout: orphaned worktree at b11c5b8 — `git worktree prune`
+  in the new repo, then rm -rf.
+- ~/.cache/guix/checkouts: uieowdxrm… (old-path origin, HEAD 82e383f) and
+  sb4iybyq… (file:///tmp/old-layout) are stale — harmless; tm.sh clears
+  only the new-origin cache.
+- Scratch (disposable): /tmp/chtest*, /tmp/repro*.scm, /tmp/gexpchain.scm,
+  /tmp/render-test.scm, /tmp/quote-test.scm, /tmp/torq-section2.scm,
+  /tmp/torq-newsection.scm.
+- tm-repl idiom: `echo '(use-modules …) <exprs> (exit)' |
+  ./scripts/tm.sh repl` — gotchas: `false-if-exception (lambda …)`
+  RETURNS the lambda (classic mistake, made twice); %standard-phases
+  needs (guix build gnu-build-system); forcing lower-gexp results in the
+  REPL is fiddly — prefer gexp->approximate-sexp.
+
+### Task 4/5/6 answers (for the record)
+
+- T4: no custom unpack needed; no extra chmod phase either — the standard
+  unpack's tree is already fully writable.  Only the cp -a'd store trees
+  (sub-repos + FetchContent pins) need the per-copy writable pass, and
+  that lives in 'copy-sources (synaptics/packages.scm) as requested.
+- T5: no new build system — trivial-build-system + a 5-line copy builder.
+  (They aren't cmake packages: nothing to build, just a checkout as out.)
+- T6: packaged set = {iree, llvm-project, torch-mlir, stablehlo, flatcc,
+  benchmark, googletest} = script's submodules ∩ build's needs; tracy
+  fetched-but-unused → excluded; nanobind/robin-map/libbacktrace → bare
+  origins (FetchContent, not submodules).
 
 ## Session 4 (2026-11-28) — tasks 1–5: layout flatten + modularization
 
