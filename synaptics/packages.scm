@@ -67,17 +67,17 @@
 phase copying the sources of the packages in ALIST.  ALIST is a
 list of (PATH . PACKAGE) pairs, processed in order: for each pair
 the phase replaces PATH with a writable copy of PACKAGE's source
-(its origin, via 'package-origin), so a later entry may nest inside
-an earlier one's destination.  PATH is relative to the current
-working directory (the source root, for phases running after
-'unpack) or absolute.  Each copy is made writable (files and
+(its origin, via 'package-source), so a later entry may nest
+inside an earlier one's destination.  PATH is relative to the
+current working directory (the source root, for phases running
+after 'unpack) or absolute.  Each copy is made writable (files and
 directories) because the store trees are read-only and the build
 writes into them.  (The gexp is built with the programmatic
 'gexp/'ungexp forms, as in 'with-build-variables, because the
 phase's inputs are only known at package-evaluation time.)"
   (let ((pairs
          (map (lambda (entry)
-                (list (car entry) (package-origin (cdr entry))))
+                (list (car entry) (package-source (cdr entry))))
               alist)))
     (gexp
      '(lambda _
