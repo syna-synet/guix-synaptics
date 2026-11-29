@@ -72,17 +72,16 @@
       (name "torq-compiler-ws")
       (version (git-version "2.3.1" "0" commit))
       (home-page "https://github.com/synaptics-torq/torq-compiler")
-      (source
-       (origin
-         (method git-fetch)
-         (uri (git-reference
-               (url "https://github.com/synaptics-torq/torq-compiler")
-               (commit commit)))
-         (file-name (git-file-name name version))
-         (sha256
-          (base32 "1xc4fkxrlf5fkarxg30q0l6kxrs2v0rdjizxikl7w4ki8hbwk5jb"))
-         (patches
-          (search-patches "synaptics/0030-torq-runtime-rtos.patch"))))
+      ;; Local tarball of the pin WITH synaptics/0030-torq-runtime-
+      ;; rtos.patch applied (made from store checkout
+      ;; hz0gczz6...-torq-compiler-2.3.1-0.b090bbd-checkout).  The
+      ;; old git-fetch origin declared the PRE-patch nar as its sha256,
+      ;; which the single-stage fetch+patch+verify checkout would
+      ;; reject; a file:// git mirror is unreachable from the sandboxed
+      ;; fetch, and full github clones are impractically slow on this
+      ;; host (~100 KB/s).
+      (source (local-file
+               (string-append %sources-dir "/torq-compiler-ws-b090bbd.tar.xz")))
       (build-system zephyr-module-build-system)
       (arguments
        '(#:workspace-path "/torq/torq-compiler"))
@@ -99,17 +98,13 @@ Zephyr applications.")
       (name "torq-iree-ws")
       (version (git-version "2.3.1" "0" commit))
       (home-page "https://github.com/synaptics-torq/iree")
-      (source
-       (origin
-         (method git-fetch)
-         (uri (git-reference
-               (url "https://github.com/synaptics-torq/iree")
-               (commit commit)))
-         (file-name (git-file-name name version))
-         (sha256
-          (base32 "1h180xfndgxwbz17hb0l5lhgmxh7mrjg6iwgwvw5dl5xhv5nq9yn"))
-         (patches
-          (search-patches "synaptics/0031-torq-iree-rtos-porting.patch"))))
+      ;; Local tarball of the pin WITH synaptics/0031-torq-iree-rtos-
+      ;; porting.patch applied (made from store checkout
+      ;; 4ws4zy99...-torq-iree-2.3.1-0.585aecc-checkout; the git-fetch
+      ;; origin declared the unpatched tree's nar — same pre-patch sha
+      ;; bug as torq-compiler-ws above).
+      (source (local-file
+               (string-append %sources-dir "/torq-iree-ws-585aecc.tar.xz")))
       (build-system zephyr-module-build-system)
       (arguments
        '(#:workspace-path "/torq/torq-iree"))
@@ -125,15 +120,11 @@ the SR2xx SyNPU RTOS build.")
       (name "torq-flatcc-ws")
       (version (git-version "0.0" "2.3.1" commit))
       (home-page "https://github.com/dvidelabs/flatcc")
-      (source
-       (origin
-         (method git-fetch)
-         (uri (git-reference
-               (url "https://github.com/dvidelabs/flatcc")
-               (commit commit)))
-         (file-name (git-file-name name version))
-         (sha256
-          (base32 "05lh6d0mz456j6bvphqg95xsy0c4mr0l2w33zr2rn3aqyd77srms"))))
+      ;; Local tarball of the pin (unpatched; made from store checkout
+      ;; yp03mnfg...-torq-flatcc-2.3.1-0.9362cd0-checkout) — see the
+      ;; torq-compiler-ws source comment for why local tarballs.
+      (source (local-file
+               (string-append %sources-dir "/torq-flatcc-ws-9362cd0.tar.xz")))
       (build-system zephyr-module-build-system)
       (arguments
        '(#:workspace-path "/torq/torq-flatcc"))
