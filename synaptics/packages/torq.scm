@@ -13,7 +13,7 @@
 ;;; yields a store copy of the checkout).  torq-compiler's 'prepare
 ;;; phase places them into the build via 'copy-sources, which takes an
 ;;; alist of (path . package) pairs and copies each package's origin
-;;; (via 'package-origin) into path.
+;;; (via 'package-source) into path.
 ;;;
 ;;; The prebuilt cmodel/simulator binaries (the Git-LFS-tracked
 ;;; third_party/torq-hw/cm/x86_64-*/libtorq_cm.a cmodel archives, the
@@ -100,7 +100,7 @@
 ;; Packages built with it provide the fetched source tree as their 'out
 ;; output (a store copy of the origin checkout).  This is what makes the
 ;; sub-repos individually buildable (`guix build torq-iree`) while letting
-;; consumers pull the raw origin via 'package-origin.
+;; consumers pull the raw origin via 'package-source.
 
 (define* (source-tree-build name inputs
                             #:key outputs (system #f) (target #f)
