@@ -105,14 +105,16 @@
 (define* (source-tree-build name inputs
                             #:key source (outputs '("out")) system
                             #:allow-other-keys)
-  "Return the builder gexp copying the SOURCE checkout to the 'out
+  "Return the derivation copying the SOURCE checkout to the 'out
 output; INPUTS are the bag's input derivations (including source)."
-  (with-imported-modules '((guix build utils))
-    #~(begin
-        (use-modules (guix build utils))
-        #$(with-build-variables '() outputs
-            #~(copy-recursively #+source
-                                (assoc-ref %outputs "out"))))))
+  (define builder
+    (with-imported-modules '((guix build utils))
+      #~(begin
+          (use-modules (guix build utils))
+          #$(with-build-variables '() outputs
+              #~(copy-recursively #+source
+                                  (assoc-ref %outputs "out"))))))
+  (gexp->derivation name builder #:system system #:graft? #f))
 
 (define source-tree-build-system
   (build-system
