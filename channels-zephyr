@@ -18,7 +18,12 @@
 
  (channel
   (name 'guix-synaptics)
-  (url "file:///home/zacchae/.synaptics/zephyr/guix-synaptics-zephyr"))
+  (url "file:///home/zacchae/.synaptics/zephyr/guix-synaptics-zephyr")
+  ;; MUST pin the branch: this URL is a git WORKTREE, whose remote HEAD
+  ;; resolves to the shared repo's default branch (master), so an
+  ;; un-pinned channel silently tracks master, not this worktree's
+  ;; zephyr branch.
+  (branch "zephyr"))
 
  (channel
   (name 'guix)
