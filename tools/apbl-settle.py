@@ -17,7 +17,8 @@ if _cands:
         return _cands[0] if name in ("libusb-1.0", "usb-1.0") else _orig(name)
     ctypes.util.find_library = _find
 
-KIT = sys.argv[1] if len(sys.argv) > 1 else "/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool"
+_WT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+KIT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(_WT, "out", "kit-guix", "hosttool")
 SETTLE_S = int(sys.argv[2]) if len(sys.argv) > 2 else 20
 
 sys.path.insert(0, KIT)

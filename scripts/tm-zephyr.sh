@@ -15,7 +15,7 @@ set -e
 cd "$(dirname "$0")/.."
 
 SELF="$(pwd)"
-GZ="$(cd ../guix-zephyr && pwd)"
+GZ="$HOME/.synaptics/guix/guix-zephyr"
 
 for d in ~/.cache/guix/checkouts/*/; do
   [ -d "$d" ] || continue
