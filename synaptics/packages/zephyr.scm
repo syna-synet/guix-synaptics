@@ -26,6 +26,7 @@
 (define-module (synaptics packages zephyr)
   #:use-module (guix packages)
   #:use-module (guix utils)
+  #:use-module (guix gexp)
   #:use-module (guix build-system copy)
   #:use-module (guix git-download)
   #:use-module ((guix licenses) :prefix license:)
@@ -41,6 +42,12 @@
 ;; flash map, video, bt, pm, i3c, sensors, nand, ...) that the
 ;; Synaptics SR2xx SDK requires, plus the generic channel patches
 ;; (linker absolute paths; Python minimum 3.11 for the pinned Guix).
+
+;; Machine-local source tarballs (see the source comments below); the
+;; same directory as sr257.scm / torq-sr2xx.scm use.
+(define %sources-dir
+  "/home/zacchae/.synaptics/zephyr/guix-sources")
+
 (define-public zephyr-4.4-synaptics
   (let ((version "4.4.0")
         (commit "684c9e8f32e4373a21098559f748f06915f950c9"))
@@ -48,45 +55,17 @@
       (name "zephyr-synaptics")
       (version (git-version version "0" commit))
       (home-page "https://zephyrproject.org")
-      (source (origin (method git-fetch)
-                      (uri (git-reference
-                            (url "https://github.com/zephyrproject-rtos/zephyr")
-                            (commit commit)))
-                      (file-name (git-file-name name version))
-                      (sha256
-                       (base32 "0clv72ikx54cnblnwmvrbl2cadj532n45rlfirzj9qmg8z3x2hkd"))
-                      (patches
-                       (search-patches "zephyr-3.1-linker-gen-abs-path.patch"
-                                               "synaptics/0001-arch-xtensa-hifi-atomic.patch"
-                                               "synaptics/0002-usb_sr2xx_v4.4.0.patch"
-                                               "synaptics/0003-uart_pm.patch"
-                                               "synaptics/0004-syna_mmc_partition_ext_csd.patch"
-                                               "synaptics/0005-spi-dma.patch"
-                                               "synaptics/0006-flash_map_syna.patch"
-                                               "synaptics/0007-ethernet-dwmac.patch"
-                                               "synaptics/0008-video_rgb24p.patch"
-                                               "synaptics/0009-video_burst_reg_write.patch"
-                                               "synaptics/0010-video_metadata.patch"
-                                               "synaptics/0011-bt-ots-otc.patch"
-                                               "synaptics/0012-bt-a2dp.patch"
-                                               "synaptics/0013-bt-sdp-pool.patch"
-                                               "synaptics/0014-bt-h4-rx.patch"
-                                               "synaptics/0015-bt-hfp-ag.patch"
-                                               "synaptics/0016-bt-sdp-ssar.patch"
-                                               "synaptics/0017-bt-avdtp.patch"
-                                               "synaptics/0018-arch-xtensa-cross-stack.patch"
-                                               "synaptics/0019-pm_soc_sleep.patch"
-                                               "synaptics/0020-pm_heap_reinit.patch"
-                                               "synaptics/0021-img_mgmt_dfu.patch"
-                                               "synaptics/0022-i3c.patch"
-                                               "synaptics/0023-akm09920c-sensor-data.patch"
-                                               "synaptics/0024-input-ft5336.patch"
-                                               "synaptics/0025-tests-dma-suites.patch"
-                                               "synaptics/0026-display-co5300.patch"
-                                               "synaptics/0027-mspi-raw-nand.patch"
-                                               "synaptics/0028-icm45686-i3c.patch"
-                                               "synaptics/0029-video_yuv_10bit.patch"
-                                               "zephyr-4.4-python-minimum-3.11.patch"))))
+      ;; Local tarball of the pinned tree WITH the patches applied
+      ;; (29 'syna-patch' west-manifest equivalents + zephyr-3.1-
+      ;; linker-gen-abs-path + zephyr-4.4-python-minimum-3.11, in the
+      ;; order the git-fetch origin applied them).  Baked because the
+      ;; sandboxed git-fetch cannot reach a file:// mirror, and full
+      ;; github clones are impractically slow on this host's network
+      ;; (~100 KB/s).  Tarball: %sources-dir/zephyr-4.4-684c9e8.tar.xz
+      ;; (98 MB); regenerate from a git checkout of COMMIT + the
+      ;; patch list in this file's history.
+      (source (local-file
+               (string-append %sources-dir "/zephyr-4.4-684c9e8.tar.xz")))
       (build-system copy-build-system)
       (arguments
        `(#:install-plan
