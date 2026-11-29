@@ -21,7 +21,7 @@
   (url "file:///home/zacchae/.synaptics/zephyr/guix-synaptics-zephyr"))
 
  (channel
-  (name 'guix')
+  (name 'guix)
   (url "https://git.guix.gnu.org/guix.git")
   (branch "master")
   ;; Last upstream commit the guix-zephyr channel was tested against
