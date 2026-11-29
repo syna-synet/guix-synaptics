@@ -22,7 +22,9 @@
 
  (channel
   (name 'guix)
-  (url "https://git.guix.gnu.org/guix.git")
+  ;; codeberg is the canonical home; git.guix.gnu.org redirects there
+  ;; (time-machine's git does not follow the redirect).
+  (url "https://codeberg.org/guix/guix.git")
   (branch "master")
   ;; Last upstream commit the guix-zephyr channel was tested against
   ;; (same pin as ../guix-zephyr/channels.scm).
