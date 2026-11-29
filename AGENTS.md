@@ -77,3 +77,43 @@ then torq-proprietary so we can run test suites.
 
 Take note of scripts/checkout_submodules.sh to understand which git
 submodules are necessary.
+
+# Task 1 Pending
+
+I see there is still a source-tree.scm and
+synaptics/synaptics/build-system.  I don't think those are needed.
+Remove them.
+
+# Task 2 Pending
+
+I'm confused by the nested "synaptics" directories.  In the main guix repo, there are top level paths like gnu/packages.scm that are imported like (use-modules (gnu packages)).  Here we have a top-level path like synaptics/synaptics/packages.scm that is imported like (use-modules (synaptics packages)).  I believe this is because the ./guix-channel sets directory to synaptics.  Get rid of this directory nesting to match the behavior of the main guix repo.  This repo is supposed to be nothing but Guix packages, so no need to seperate it so much.
+
+# Task 3 Pending
+
+Looking at the torq-compiler package definition, why is
+#:validate-runpath? set to #f?  I'm suspicious that normal runpath
+validation should work, but unsure.
+
+# Task 4 Pending
+
+I see you replace the unpack phase to make things writeable.  I
+suspect this may have been necessary in some earlier test iteration,
+but I'm skeptical that it is necessary now.  If it is, I suspect we
+are covering up a bug instead of fixing it; there should be a clean
+solution here (or point me to other examples of this in the guix
+source for cmake builds).
+
+# Task 5 Pending
+
+Are each of the source modules individually compileable/packageable?
+If so, I want a more modular design.  Make each source into its own
+package, and pull out the origin with package-origin when you
+construct packages that require it.  I'm imagining some helper
+function that takes an a-list of (path . package) and returns a
+function (phase) that copies the package sources to the right paths.
+
+# Task 6 UNASSINGED
+
+I really liked how https://codeberg.org/shepherd/shepherd built it's
+toplevel guix.scm and .guix-channels to point into .guix/.  See if you
+can build something similar into a branch
