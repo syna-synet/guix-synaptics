@@ -48,7 +48,7 @@ Differences from the prebuilt wheels that matter:
    `6d5255de9`, so they are mutually compatible):
    ```scheme
    (channel (name 'guix-synaptics)
-            (url "file:///home/zacchae/.synaptics/zephyr/guix-synaptics"))
+            (url "file:///home/zacchae/.synaptics/guix/guix-synaptics"))
    ```
 2. **import with a prefix** (both channels export a package named
    `torq-compiler` — yours is the *source-tree* package the firmware

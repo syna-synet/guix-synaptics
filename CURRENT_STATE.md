@@ -190,9 +190,9 @@ fetch; build phase ~5.5h). Verified against the outputs:
 
 ## Who/what
 
-I am the **guix-synaptics agent** (working dir `~/.synaptics/zephyr/guix-synaptics`,
+I am the **guix-synaptics agent** (working dir `~/.synaptics/guix/guix-synaptics`,
 a git repo = a new Guix channel). Per the task file
-(`~/.synaptics/zephyr/guix-synaptics/AGENTS.md`, newest AGENTS.md):
+(`~/.synaptics/guix/guix-synaptics/AGENTS.md`, newest AGENTS.md):
 
 - Two agents: the west build agent (`ws/`, `hostboot.sh`) and the
   "guixy" agent in `../guix-zephyr` (firmware byte-identical to west).
