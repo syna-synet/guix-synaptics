@@ -24,4 +24,4 @@ for d in ~/.cache/guix/checkouts/*/; do
   esac
 done
 
-exec guix time-machine -C channels.scm -- "$@"
+exec guix time-machine -C .guix-channels -- "$@"
