@@ -1,0 +1,67 @@
+diff --git a/include/zephyr/mem_mgmt/mem_attr_heap.h b/include/zephyr/mem_mgmt/mem_attr_heap.h
+index 60cf183dd49..6760317b42b 100644
+--- a/include/zephyr/mem_mgmt/mem_attr_heap.h
++++ b/include/zephyr/mem_mgmt/mem_attr_heap.h
+@@ -87,6 +87,18 @@ void mem_attr_heap_free(void *block);
+  */
+ const struct mem_attr_region_t *mem_attr_heap_get_region(void *addr);
+ 
++/**
++ * @brief Reinitialize the memory pool for heaps matching the attribute mask
++ *
++ * This function reinitializes the memory pools for all heaps that have
++ * attributes matching the provided attribute mask.
++ *
++ * @param attr_mask attribute mask to select which heaps to reinitialize.
++ *
++ * @retval number of heaps reinitialized.
++ */
++int mem_attr_heap_pool_reinit(uint32_t attr_mask);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/subsys/mem_mgmt/mem_attr_heap.c b/subsys/mem_mgmt/mem_attr_heap.c
+index e1b3578a4ed..c0119f55157 100644
+--- a/subsys/mem_mgmt/mem_attr_heap.c
++++ b/subsys/mem_mgmt/mem_attr_heap.c
+@@ -134,3 +134,39 @@ int mem_attr_heap_pool_init(void)
+ 
+ 	return 0;
+ }
++
++
++int mem_attr_heap_pool_reinit(uint32_t attr_mask)
++{
++	const struct mem_attr_region_t *regions;
++	size_t num_regions;
++	size_t hdx = 0;
++	int reinit_cnt = 0;
++
++	/* Pool was never initialized, nothing to (re)do. */
++	if (mah_data.nheaps == 0) {
++		return -EALREADY;
++	}
++
++	num_regions = mem_attr_get_regions(&regions);
++
++	for (size_t idx = 0; idx < num_regions && hdx < mah_data.nheaps; idx++) {
++		uint32_t sw_attr = DT_MEM_SW_ATTR_GET(regions[idx].dt_attr);
++
++		if (!sw_attr) {
++			continue;
++		}
++
++		if (sw_attr & attr_mask) {
++			struct ma_heap *mh = &mah_data.ma_heaps[hdx];
++
++			sys_heap_init(&mh->heap, (void *) regions[idx].dt_addr,
++				      regions[idx].dt_size);
++			reinit_cnt++;
++		}
++
++		hdx++;
++	}
++
++	return reinit_cnt;
++}

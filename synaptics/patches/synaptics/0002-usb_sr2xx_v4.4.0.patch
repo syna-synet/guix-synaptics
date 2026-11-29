@@ -1,0 +1,423 @@
+From be8d786221c5a94f7da22f6448bd7dbfd971701b Mon Sep 17 00:00:00 2001
+From: Akhil Nerella <Akhil.Nerella@synaptics.com>
+Date: Tue, 23 Jun 2026 10:50:30 +0000
+Subject: [PATCH] usb_sr2xx_v4.4.0
+
+---
+ drivers/usb/device/usb_dc_dw.c              |  35 ++--
+ drivers/usb/device/usb_dc_dwc2_syna_sr2xx.h | 163 +++++++++++++++++++
+ drivers/usb/udc/udc_dwc2_vendor_quirks.h    | 167 ++++++++++++++++++++
+ 3 files changed, 356 insertions(+), 9 deletions(-)
+ create mode 100644 drivers/usb/device/usb_dc_dwc2_syna_sr2xx.h
+
+diff --git a/drivers/usb/device/usb_dc_dw.c b/drivers/usb/device/usb_dc_dw.c
+index 31af5cfcc49..67948ccf571 100644
+--- a/drivers/usb/device/usb_dc_dw.c
++++ b/drivers/usb/device/usb_dc_dw.c
+@@ -29,6 +29,9 @@
+ #include "usb_dc_dw_stm32.h"
+ 
+ #include <zephyr/logging/log.h>
++#if DT_HAS_COMPAT_STATUS_OKAY(syna_sr2xx_usb_otg)
++#include "usb_dc_dwc2_syna_sr2xx.h"
++#endif
+ LOG_MODULE_REGISTER(usb_dc_dw, CONFIG_USB_DRIVER_LOG_LEVEL);
+ 
+ /* FIXME: The actual number of endpoints should be obtained from GHWCFG4. */
+@@ -268,14 +271,23 @@ static int usb_dw_reset(void)
+ 	cnt = 0U;
+ 	base->grstctl |= USB_DWC2_GRSTCTL_CSFTRST;
+ 
+-	do {
+-		if (++cnt > USB_DW_CORE_RST_TIMEOUT_US) {
+-			LOG_DBG("USB reset HANG! Soft Reset GRSTCTL=0x%08x",
+-				base->grstctl);
+-			return -EIO;
+-		}
+-		usb_dw_udelay(1);
+-	} while (base->grstctl & USB_DWC2_GRSTCTL_CSFTRST);
++    do {
++        uint32_t grstctl;
++
++        if (++cnt > USB_DW_CORE_RST_TIMEOUT_US) {
++            LOG_ERR("USB reset HANG! Soft Reset GRSTCTL=0x%08x",
++                    base->grstctl);
++            return -EIO;
++        }
++        usb_dw_udelay(1);
++
++        grstctl = base->grstctl;
++        if (!(grstctl & USB_DWC2_GRSTCTL_CSFTRST) ||
++            (grstctl & USB_DWC2_GRSTCTL_CSFTRSTDONE)) {
++            break;
++        }
++    } while (1);
++	base->grstctl &= ~USB_DWC2_GRSTCTL_CSFTRST;
+ 
+ 	/* Wait for 3 PHY Clocks */
+ 	usb_dw_udelay(100);
+@@ -862,7 +874,12 @@ static void usb_dw_isr_handler(const void *unused)
+ int usb_dc_attach(void)
+ {
+ 	int ret;
+-
++#if DT_HAS_COMPAT_STATUS_OKAY(syna_sr2xx_usb_otg)
++    ret = syna_sr2xx_usb_dc_hw_init();
++    if (ret) {
++        return ret;
++    }
++#endif
+ 	if (usb_dw_ctrl.attached) {
+ 		return 0;
+ 	}
+diff --git a/drivers/usb/device/usb_dc_dwc2_syna_sr2xx.h b/drivers/usb/device/usb_dc_dwc2_syna_sr2xx.h
+new file mode 100644
+index 00000000000..e13117ab535
+--- /dev/null
++++ b/drivers/usb/device/usb_dc_dwc2_syna_sr2xx.h
+@@ -0,0 +1,163 @@
++/*
++ * Copyright (c) 2025 Synaptics, Inc.
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * SR2XX USB OTG quirks for old USB device stack (usb_dc_dwc2.c)
++ * Ported from udc_dwc2_syna_sr2xx_usb.h
++ */
++
++#ifndef ZEPHYR_DRIVERS_USB_DEVICE_USB_DC_DWC2_SYNA_SR2XX_H
++#define ZEPHYR_DRIVERS_USB_DEVICE_USB_DC_DWC2_SYNA_SR2XX_H
++
++#include <zephyr/drivers/clock_control.h>
++#include <zephyr/drivers/reset.h>
++#include <zephyr/sys/sys_io.h>
++#include <zephyr/devicetree.h>
++#include <zephyr/kernel.h>
++#include <zephyr/logging/log.h>
++
++/* PHY config block offset from USB controller base */
++#define SYNA_SR2XX_USB2_PHY0_CFG_OFFSET 0x11000
++#define PHY_OVERWRITE_FLAG_ADDR2IDX(addr)   ((addr) / 4 / 8)
++#define PHY_OVERWRITE_FLAG_ADDR2BIT(addr)   (((addr) / 4) % 8)
++#define USB2_CONFIG_PHY0_REG_SIZE           0x50
++
++static uint8_t phy0_reg_overwrite_flag[PHY_OVERWRITE_FLAG_ADDR2IDX(USB2_CONFIG_PHY0_REG_SIZE - 1) + 1];
++static uint32_t phy0_reg_overwrite_value[USB2_CONFIG_PHY0_REG_SIZE / 4];
++
++static inline void load_phy_reg_overwrite_config(uint32_t phy0_cfg_base)
++{
++    uint8_t *reg_overwrite_flag = phy0_reg_overwrite_flag;
++    uint32_t *reg_overwrite_value = phy0_reg_overwrite_value;
++    uint32_t phy_reg_size = USB2_CONFIG_PHY0_REG_SIZE;
++
++    for (int i = 0; i < phy_reg_size; i += 4) {
++        if ((reg_overwrite_flag[PHY_OVERWRITE_FLAG_ADDR2IDX(i)] >>
++             PHY_OVERWRITE_FLAG_ADDR2BIT(i)) & 1) {
++            sys_write32(reg_overwrite_value[i / 4],
++                        phy0_cfg_base + i);
++        }
++    }
++}
++
++#define SYNA_SR2XX_USB_NODE DT_DRV_INST(0)
++
++static inline int syna_sr2xx_usb_dc_hw_init(void)
++{
++    int ret;
++    const uint32_t phy0_cfg_base =
++        DT_REG_ADDR(SYNA_SR2XX_USB_NODE) + SYNA_SR2XX_USB2_PHY0_CFG_OFFSET;
++
++    /* ── clocks ── clock-names = "axi", "ahb" */
++    const struct device *axi_dev =
++        DEVICE_DT_GET(DT_CLOCKS_CTLR_BY_NAME(SYNA_SR2XX_USB_NODE, axi));
++    clock_control_subsys_t axi_id = (clock_control_subsys_t)
++        DT_CLOCKS_CELL_BY_NAME(SYNA_SR2XX_USB_NODE, axi, clkid);
++
++    const struct device *ahb_dev =
++        DEVICE_DT_GET(DT_CLOCKS_CTLR_BY_NAME(SYNA_SR2XX_USB_NODE, ahb));
++    clock_control_subsys_t ahb_id = (clock_control_subsys_t)
++        DT_CLOCKS_CELL_BY_NAME(SYNA_SR2XX_USB_NODE, ahb, clkid);
++
++    /* ── resets — same DTS order as new stack ──
++     * [0] = SYNA_SR2XX_LP_USBOTG_PHY_STICKY_RSTN  → phy_reset
++     * [1] = SYNA_SR2XX_LP_USB_STICKY_ARSTN         → axi_reset
++     * [2] = SYNA_SR2XX_LP_USBOTG_CORE_STICKY_RSTN → core_reset
++     * [3] = SYNA_SR2XX_LP_USBOTG_MAHB_STICKY_RSTN → mahb_reset
++     */
++    struct reset_dt_spec phy_reset  =
++        RESET_DT_SPEC_GET_BY_IDX(SYNA_SR2XX_USB_NODE, 0);
++    struct reset_dt_spec axi_reset  =
++        RESET_DT_SPEC_GET_BY_IDX(SYNA_SR2XX_USB_NODE, 1);
++    struct reset_dt_spec core_reset =
++        RESET_DT_SPEC_GET_BY_IDX(SYNA_SR2XX_USB_NODE, 2);
++    struct reset_dt_spec mahb_reset =
++        RESET_DT_SPEC_GET_BY_IDX(SYNA_SR2XX_USB_NODE, 3);
++
++    /* Step 1 — enable AXI clock */
++    if (!device_is_ready(axi_dev)) {
++        printk("AXI clock device not ready");
++        return -ENODEV;
++    }
++
++    ret = clock_control_on(axi_dev, axi_id);
++    if (ret != 0) {
++        printk("AXI clock enable failed: %d", ret);
++        return ret;
++    }
++
++    /* Step 2 — enable AHB clock */
++    if (!device_is_ready(ahb_dev)) {
++        printk("AHB clock device not ready");
++        return -ENODEV;
++    }
++    ret = clock_control_on(ahb_dev, ahb_id);
++    if (ret != 0) {
++        printk("AHB clock enable failed: %d", ret);
++        return ret;
++    }
++
++    /* Step 3 — PHY reset: assert → 1us → deassert → 45us (PLL lock) */
++    ret = reset_line_assert_dt(&phy_reset);
++    if (ret != 0) {
++        printk("PHY reset assert failed: %d", ret);
++        return ret;
++    }
++    k_busy_wait(1);
++
++    ret = reset_line_deassert_dt(&phy_reset);
++    if (ret != 0) {
++        printk("PHY reset deassert failed: %d", ret);
++        return ret;
++    }
++    k_busy_wait(45);
++
++    /* Step 4 — assert core + MAHB + AXI simultaneously */
++    ret = reset_line_assert_dt(&core_reset);
++    if (ret != 0) {
++        printk("CORE reset assert failed: %d", ret);
++        return ret;
++    }
++    ret = reset_line_assert_dt(&mahb_reset);
++    if (ret != 0) {
++        printk("MAHB reset assert failed: %d", ret);
++        return ret;
++    }
++    ret = reset_line_assert_dt(&axi_reset);
++    if (ret != 0) {
++        printk("AXI reset assert failed: %d", ret);
++        return ret;
++    }
++    k_busy_wait(1);
++
++    /* Step 5 — release in order: AXI → MAHB → core → 45us */
++    ret = reset_line_deassert_dt(&axi_reset);
++    if (ret != 0) {
++        printk("AXI reset deassert failed: %d", ret);
++        return ret;
++    }
++    ret = reset_line_deassert_dt(&mahb_reset);
++    if (ret != 0) {
++        printk("MAHB reset deassert failed: %d", ret);
++        return ret;
++    }
++    ret = reset_line_deassert_dt(&core_reset);
++    if (ret != 0) {
++        printk("CORE reset deassert failed: %d", ret);
++        return ret;
++    }
++    k_busy_wait(45);
++
++    load_phy_reg_overwrite_config(phy0_cfg_base);
++
++    uint32_t val = sys_read32(phy0_cfg_base);
++
++    val &= ~0x3u;
++    val |= (1u << 2);
++    sys_write32(val, phy0_cfg_base);
++
++    return 0;
++}
++
++#endif /* ZEPHYR_DRIVERS_USB_DEVICE_USB_DC_DWC2_SYNA_SR2XX_H */
+\ No newline at end of file
+diff --git a/drivers/usb/udc/udc_dwc2_vendor_quirks.h b/drivers/usb/udc/udc_dwc2_vendor_quirks.h
+index 22361727091..e7987f1efc8 100644
+--- a/drivers/usb/udc/udc_dwc2_vendor_quirks.h
++++ b/drivers/usb/udc/udc_dwc2_vendor_quirks.h
+@@ -714,6 +714,173 @@ DT_INST_FOREACH_STATUS_OKAY(QUIRK_ESP32_USB_OTG_DEFINE)
+ 
+ #endif /*DT_HAS_COMPAT_STATUS_OKAY(espressif_esp32_usb_otg) */
+ 
++
++#if DT_HAS_COMPAT_STATUS_OKAY(syna_sr2xx_usb_otg)
++
++#include <zephyr/drivers/clock_control.h>
++#include <zephyr/drivers/reset.h>
++#include <zephyr/sys/sys_io.h>
++
++#define SYNA_SR2XX_USB2_PHY0_CFG_OFFSET 0x11000
++#define PHY_OVERWRITE_FLAG_ADDR2IDX(addr)   ((addr) / 4 / 8)
++#define PHY_OVERWRITE_FLAG_ADDR2BIT(addr)   (((addr) / 4) % 8)
++#define USB2_CONFIG_PHY0_REG_SIZE           0x50
++
++static uint8_t phy0_reg_overwrite_flag[PHY_OVERWRITE_FLAG_ADDR2IDX(USB2_CONFIG_PHY0_REG_SIZE - 1) + 1];
++static uint32_t phy0_reg_overwrite_value[USB2_CONFIG_PHY0_REG_SIZE / 4];
++
++static inline void load_phy_reg_overwrite_config(uint32_t phy0_cfg_base)
++{
++    uint8_t *reg_overwrite_flag = phy0_reg_overwrite_flag;
++    uint32_t *reg_overwrite_value = phy0_reg_overwrite_value;
++    uint32_t phy_reg_size = USB2_CONFIG_PHY0_REG_SIZE;
++
++    for (int i = 0; i < phy_reg_size; i += 4) {
++        if ((reg_overwrite_flag[PHY_OVERWRITE_FLAG_ADDR2IDX(i)] >>
++             PHY_OVERWRITE_FLAG_ADDR2BIT(i)) & 1) {
++            sys_write32(reg_overwrite_value[i / 4],
++                        phy0_cfg_base + i);
++        }
++    }
++}
++
++struct syna_sr2xx_usb_clk {
++    const struct device *const axi_dev;
++    const clock_control_subsys_t axi_id;
++    const struct device *const ahb_dev;
++    const clock_control_subsys_t ahb_id;
++    /* resets in DTS order:
++     * [0] = PHY reset
++     * [1] = AXI reset
++     * [2] = core reset
++     * [3] = MAHB reset
++     */
++    const struct reset_dt_spec phy_reset;
++    const struct reset_dt_spec axi_reset;
++    const struct reset_dt_spec core_reset;
++    const struct reset_dt_spec mahb_reset;
++};
++
++static inline int syna_sr2xx_usb_pre_enable(
++	const struct syna_sr2xx_usb_clk *const clk, uint32_t phy0_cfg_base)
++{
++    int ret;
++
++    /* Step 1: enable AXI clock */
++    if (!device_is_ready(clk->axi_dev)) {
++        return -ENODEV;
++    }
++    ret = clock_control_on(clk->axi_dev, clk->axi_id);
++    if (ret != 0) {
++        return ret;
++    }
++
++    /* Step 2: enable AHB clock */
++    if (!device_is_ready(clk->ahb_dev)) {
++        return -ENODEV;
++    }
++    ret = clock_control_on(clk->ahb_dev, clk->ahb_id);
++    if (ret != 0) {
++        return ret;
++    }
++
++    /* Step 3: PHY reset — assert then release */
++    ret = reset_line_assert_dt(&clk->phy_reset);
++    if (ret != 0) {
++        return ret;
++    }
++    k_busy_wait(1);  /* hold 1us */
++
++    ret = reset_line_deassert_dt(&clk->phy_reset);
++    if (ret != 0) {
++        return ret;
++    }
++    k_busy_wait(45);  /* wait for PHY PLL lock */
++
++    /* Step 4: assert core + MAHB + AXI resets simultaneously */
++    ret = reset_line_assert_dt(&clk->core_reset);
++    if (ret != 0) {
++        return ret;
++    }
++    ret = reset_line_assert_dt(&clk->mahb_reset);
++    if (ret != 0) {
++        return ret;
++    }
++    ret = reset_line_assert_dt(&clk->axi_reset);
++    if (ret != 0) {
++        return ret;
++    }
++
++    k_busy_wait(1);  /* hold 1us */
++
++    /* Step 5: release in order — AXI first, then MAHB, then core */
++    ret = reset_line_deassert_dt(&clk->axi_reset);
++    if (ret != 0) {
++        return ret;
++    }
++    ret = reset_line_deassert_dt(&clk->mahb_reset);
++    if (ret != 0) {
++        return ret;
++    }
++    ret = reset_line_deassert_dt(&clk->core_reset);
++    if (ret != 0) {
++        return ret;
++    }
++
++    k_busy_wait(45);  /* wait for core to stabilize */
++
++    load_phy_reg_overwrite_config(phy0_cfg_base);
++
++    /* PHY compatibility setup for device mode: DP/DM pulldown disable, IDDIG=1 */
++    uint32_t val = sys_read32(phy0_cfg_base);
++    val &= ~0x3u;
++    val |= (1u << 2);
++    sys_write32(val, phy0_cfg_base);
++
++    return 0;
++}
++
++static inline int syna_sr2xx_usb_init_caps(const struct device *dev)
++{
++    struct udc_data *data = dev->data;
++
++    data->caps.hs = true;
++
++    return 0;
++}
++
++#define QUIRK_SYNA_SR2XX_USB_DEFINE(n)                                          \
++    static const struct syna_sr2xx_usb_clk syna_sr2xx_usb_clk_##n = {          \
++        .axi_dev  = DEVICE_DT_GET(                                              \
++                        DT_INST_CLOCKS_CTLR_BY_NAME(n, axi)),                  \
++        .axi_id   = (clock_control_subsys_t)                                    \
++                        DT_INST_CLOCKS_CELL_BY_NAME(n, axi, clkid),            \
++        .ahb_dev  = DEVICE_DT_GET(                                              \
++                        DT_INST_CLOCKS_CTLR_BY_NAME(n, ahb)),                  \
++        .ahb_id   = (clock_control_subsys_t)                                    \
++                        DT_INST_CLOCKS_CELL_BY_NAME(n, ahb, clkid),            \
++        /* resets in DTS order: phy, axi, core, mahb */                         \
++        .phy_reset  = RESET_DT_SPEC_INST_GET_BY_IDX(n, 0),                     \
++        .axi_reset  = RESET_DT_SPEC_INST_GET_BY_IDX(n, 1),                     \
++        .core_reset = RESET_DT_SPEC_INST_GET_BY_IDX(n, 2),                     \
++        .mahb_reset = RESET_DT_SPEC_INST_GET_BY_IDX(n, 3),                     \
++    };                                                                          \
++                                                                                \
++    static int syna_sr2xx_usb_pre_enable_##n(const struct device *dev)         \
++    {                                                                           \
++        return syna_sr2xx_usb_pre_enable(&syna_sr2xx_usb_clk_##n,             \
++            DT_REG_ADDR(DT_DRV_INST(n)) + SYNA_SR2XX_USB2_PHY0_CFG_OFFSET);    \
++    }                                                                           \
++                                                                                \
++    struct dwc2_vendor_quirks dwc2_vendor_quirks_##n = {                       \
++        .caps       = syna_sr2xx_usb_init_caps,                                \
++        .pre_enable = syna_sr2xx_usb_pre_enable_##n,                           \
++    };
++
++DT_INST_FOREACH_STATUS_OKAY(QUIRK_SYNA_SR2XX_USB_DEFINE)
++
++#endif /*DT_HAS_COMPAT_STATUS_OKAY(syna_sr2xx_usb_otg) */
++
+ /* Add next vendor quirks definition above this line */
+ 
+ #endif /* ZEPHYR_DRIVERS_USB_UDC_DWC2_VENDOR_QUIRKS_H */
+-- 
+2.25.1
+

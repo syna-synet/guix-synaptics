@@ -1,0 +1,120 @@
+From 91073bee1fd42797016c46d8c1e486e2892a3c5b Mon Sep 17 00:00:00 2001
+From: Hance <Hance.Benny@synaptics.com>
+Date: Tue, 17 Nov 2026 19:46:57 +0530
+Subject: [PATCH] torq: iree runtime rtos porting
+
+---
+ CMakeLists.txt                                | 20 +++++++++++--------
+ runtime/src/iree/base/bitfield.c              |  2 +-
+ runtime/src/iree/base/internal/fpu_state.c    |  2 +-
+ .../src/iree/base/internal/synchronization.c  |  2 +-
+ .../hal/local/loaders/embedded_elf_loader.c   |  4 ++++
+ runtime/src/iree/vm/ref.h                     |  2 +-
+ 6 files changed, 20 insertions(+), 12 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2ad29f2646..881ba696b9 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -970,19 +970,23 @@ if((IREE_ENABLE_RUNTIME_TRACING OR IREE_ENABLE_COMPILER_TRACING) AND
+ endif()
+ 
+ if(IREE_BUILD_TESTS)
+-  iree_set_googletest_cmake_options()
+-  add_subdirectory(third_party/googletest EXCLUDE_FROM_ALL)
++	#  iree_set_googletest_cmake_options()
++	#  add_subdirectory(third_party/googletest EXCLUDE_FROM_ALL)
+ endif()
+ 
+ if(IREE_ENABLE_THREADING)
+   # Benchmark.
+   iree_set_benchmark_cmake_options()
+-  add_subdirectory(third_party/benchmark EXCLUDE_FROM_ALL)
+-  iree_install_targets(
+-    TARGETS benchmark
+-    COMPONENT IREEBundledLibraries
+-    EXPORT_SET Runtime
+-  )
++  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/benchmark/CMakeLists.txt")
++    add_subdirectory(third_party/benchmark EXCLUDE_FROM_ALL)
++    iree_install_targets(
++      TARGETS benchmark
++      COMPONENT IREEBundledLibraries
++      EXPORT_SET Runtime
++    )
++  else()
++    message(STATUS "Skipping bundled benchmark: not present in third_party/benchmark")
++  endif()
+ endif()
+ 
+ # TODO(#8469): remove the dependency on cpuinfo entirely.
+diff --git a/runtime/src/iree/base/bitfield.c b/runtime/src/iree/base/bitfield.c
+index c395940729..8fa630d700 100644
+--- a/runtime/src/iree/base/bitfield.c
++++ b/runtime/src/iree/base/bitfield.c
+@@ -90,7 +90,7 @@ iree_bitfield_format(uint32_t value, iree_host_size_t mapping_count,
+           iree_string_builder_append_string(string_builder, IREE_SV("|")));
+     }
+     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+-        string_builder, "%Xh", remaining_bits));
++        string_builder, "%" PRIX32 "h", remaining_bits));
+   }
+   return iree_ok_status();
+ }
+diff --git a/runtime/src/iree/base/internal/fpu_state.c b/runtime/src/iree/base/internal/fpu_state.c
+index 049c968ad2..a7ea6c675a 100644
+--- a/runtime/src/iree/base/internal/fpu_state.c
++++ b/runtime/src/iree/base/internal/fpu_state.c
+@@ -52,7 +52,7 @@ static uint64_t iree_fpu_load_state(void) {
+ static void iree_fpu_store_state(uint64_t state) {
+   _MoveToCoprocessor((int)state, 10, 7, 1, 0, 0);
+ }
+-#elif defined(IREE_ARCH_ARM_32)
++#elif defined(IREE_ARCH_ARM_32) && defined(__ARM_FP) && (__ARM_FP != 0)
+ static uint64_t iree_fpu_load_state() {
+   uint32_t fpscr;
+   __asm__ __volatile__("VMRS %[fpscr], fpscr" : [fpscr] "=r"(fpscr));
+diff --git a/runtime/src/iree/base/internal/synchronization.c b/runtime/src/iree/base/internal/synchronization.c
+index 76f59ac4f8..7e128a9842 100644
+--- a/runtime/src/iree/base/internal/synchronization.c
++++ b/runtime/src/iree/base/internal/synchronization.c
+@@ -79,7 +79,7 @@ static inline void iree_processor_yield(void) {
+ #if defined(IREE_ARCH_X86_32) || defined(IREE_ARCH_X86_64)
+   asm volatile("pause");
+ #elif defined(IREE_ARCH_ARM_32) || defined(IREE_ARCH_ARM_64)
+-  asm volatile("yield");
++  __asm__ volatile("yield");
+ #elif (defined(IREE_ARCH_RISCV_32) || defined(IREE_ARCH_RISCV_64)) && \
+     defined(__riscv_zihintpause)
+   asm volatile("pause");
+diff --git a/runtime/src/iree/hal/local/loaders/embedded_elf_loader.c b/runtime/src/iree/hal/local/loaders/embedded_elf_loader.c
+index 66744aa9e1..05b978eba9 100644
+--- a/runtime/src/iree/hal/local/loaders/embedded_elf_loader.c
++++ b/runtime/src/iree/hal/local/loaders/embedded_elf_loader.c
+@@ -18,6 +18,10 @@
+ #include "iree/hal/local/executable_plugin_manager.h"
+ #include "iree/hal/local/local_executable.h"
+ 
++//===----------------------------------------------------------------------===//
++// iree_hal_elf_executable_t
++//===----------------------------------------------------------------------===//
++// iree_hal_embedded_elf_loader_t
+ //===----------------------------------------------------------------------===//
+ // iree_hal_elf_executable_t
+ //===----------------------------------------------------------------------===//
+diff --git a/runtime/src/iree/vm/ref.h b/runtime/src/iree/vm/ref.h
+index dcba1fe35d..31d3232269 100644
+--- a/runtime/src/iree/vm/ref.h
++++ b/runtime/src/iree/vm/ref.h
+@@ -154,7 +154,7 @@ typedef struct iree_vm_ref_object_t {
+ // Ideally the iree_vm_ref_t is in-cache on the stack and the target ptr is
+ // either in cache from a previous use or will be used again after manipulating
+ // its ref count.
+-typedef struct iree_vm_ref_t {
++typedef struct __attribute__((aligned(8))) iree_vm_ref_t {
+   // Pointer to the object. Type is resolved based on the |type| field.
+   // Will be NULL if the reference points to nothing.
+   void* ptr;
+-- 
+2.43.0
+

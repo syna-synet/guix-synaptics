@@ -1,0 +1,31 @@
+diff --git a/subsys/pm/pm.c b/subsys/pm/pm.c
+index adc360c6f83..f953c57e0e4 100644
+--- a/subsys/pm/pm.c
++++ b/subsys/pm/pm.c
+@@ -20,6 +20,8 @@
+ #include "pm_stats.h"
+ #include "device_system_managed.h"
+ 
++#include "soc_pm.h"
++
+ #include <zephyr/logging/log.h>
+ LOG_MODULE_REGISTER(pm, CONFIG_PM_LOG_LEVEL);
+ 
+@@ -114,6 +116,8 @@ void pm_system_resume(void)
+ 	 * and it may schedule another thread.
+ 	 */
+ 	if (atomic_test_and_clear_bit(z_post_ops_required, id)) {
++		pm_soc_post_sleep(z_cpus_pm_state[id]->state,
++				  z_cpus_pm_state[id]->substate_id);
+ #ifdef CONFIG_PM_DEVICE_SYSTEM_MANAGED
+ 		if (atomic_add(&_cpus_active, 1) == 0) {
+ 			if ((z_cpus_pm_state[id]->state != PM_STATE_RUNTIME_IDLE) &&
+@@ -243,6 +247,8 @@ bool pm_system_suspend(int32_t kernel_ticks)
+ 	/* Enter power state */
+ 	pm_state_notify(true);
+ 	atomic_set_bit(z_post_ops_required, id);
++	pm_soc_pre_sleep(z_cpus_pm_state[id]->state,
++			 z_cpus_pm_state[id]->substate_id);
+ 	pm_state_set(z_cpus_pm_state[id]->state, z_cpus_pm_state[id]->substate_id);
+ 
+ 	/* Wake up sequence starts here */

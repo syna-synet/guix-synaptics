@@ -1,0 +1,365 @@
+diff --git a/drivers/sensor/asahi_kasei/akm09918c/akm09918c.c b/drivers/sensor/asahi_kasei/akm09918c/akm09918c.c
+index b8c5e9a68fe..cf59294c8db 100644
+--- a/drivers/sensor/asahi_kasei/akm09918c/akm09918c.c
++++ b/drivers/sensor/asahi_kasei/akm09918c/akm09918c.c
+@@ -63,22 +63,71 @@ int akm09918c_fetch_measurement_blocking(const struct device *dev, int16_t *x, i
+ 					 int16_t *z)
+ {
+ 	const struct akm09918c_config *cfg = dev->config;
+-	uint8_t buf[9] = {0};
++	uint8_t st1;
++	uint8_t hxl, hxh, hyl, hyh, hzl, hzh;
++	uint8_t tmps, st2;
++	int rc;
+ 
+-	/* We have to read through the TMPS register or the data_ready bit won't clear */
+-	if (i2c_burst_read_dt(&cfg->i2c, AKM09918C_REG_ST1, buf, ARRAY_SIZE(buf)) != 0) {
+-		LOG_ERR("Failed to read sample data.");
+-		return -EIO;
++	/*
++	 * Some AKM variants do not auto-increment register address on burst reads.
++	 * Read bytes individually from ST1 through ST2 so DRDY is properly cleared.
++	 */
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_ST1, &st1);
++	if (rc != 0) {
++		LOG_ERR("Failed to read ST1 (rc=%d)", rc);
++		return rc;
++	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_HXL, &hxl);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HXL (rc=%d)", rc);
++		return rc;
++	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_HXH, &hxh);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HXH (rc=%d)", rc);
++		return rc;
++	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_HYL, &hyl);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HYL (rc=%d)", rc);
++		return rc;
++	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_HYH, &hyh);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HYH (rc=%d)", rc);
++		return rc;
++	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_HZL, &hzl);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HZL (rc=%d)", rc);
++		return rc;
++	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_HZH, &hzh);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HZH (rc=%d)", rc);
++		return rc;
++	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_TMPS, &tmps);
++	if (rc != 0) {
++		LOG_ERR("Failed to read TMPS (rc=%d)", rc);
++		return rc;
+ 	}
++	rc = i2c_reg_read_byte_dt(&cfg->i2c, AKM09918C_REG_ST2, &st2);
++	if (rc != 0) {
++		LOG_ERR("Failed to read ST2 (rc=%d)", rc);
++		return rc;
++	}
++	ARG_UNUSED(tmps);
++	ARG_UNUSED(st2);
+ 
+-	if (FIELD_GET(AKM09918C_ST1_DRDY, buf[0]) == 0) {
+-		LOG_ERR("Data not ready, st1=0x%02x", buf[0]);
++	if (FIELD_GET(AKM09918C_ST1_DRDY, st1) == 0) {
++		LOG_ERR("Data not ready, st1=0x%02x", st1);
+ 		return -EBUSY;
+ 	}
+ 
+-	*x = sys_le16_to_cpu(buf[1] | (buf[2] << 8));
+-	*y = sys_le16_to_cpu(buf[3] | (buf[4] << 8));
+-	*z = sys_le16_to_cpu(buf[5] | (buf[6] << 8));
++	*x = (int16_t)sys_le16_to_cpu((uint16_t)hxl | ((uint16_t)hxh << 8));
++	*y = (int16_t)sys_le16_to_cpu((uint16_t)hyl | ((uint16_t)hyh << 8));
++	*z = (int16_t)sys_le16_to_cpu((uint16_t)hzl | ((uint16_t)hzh << 8));
+ 
+ 	return 0;
+ }
+@@ -196,15 +245,24 @@ static inline int akm09918c_check_who_am_i(const struct i2c_dt_spec *i2c)
+ 	rc = i2c_burst_read_dt(i2c, AKM09918C_REG_WIA1, buffer, ARRAY_SIZE(buffer));
+ 	if (rc != 0) {
+ 		LOG_ERR("Failed to read who-am-i register (rc=%d)", rc);
+-		return -EIO;
++		return rc;
+ 	}
+ 
+-	if (buffer[0] != AKM09918C_WIA1 || buffer[1] != AKM09918C_WIA2) {
+-		LOG_ERR("Wrong who-am-i value");
+-		return -EINVAL;
++	if (buffer[0] == AKM09918C_WIA1 && buffer[1] == AKM09920C_WIA2) {
++		LOG_WRN("Detected AKM09920C ID [0x%02x 0x%02x]; using akm09918c driver",
++			buffer[0], buffer[1]);
++		rc = 0;
++	} else if (buffer[0] == AKM09918C_WIA1 && buffer[1] == AKM09918C_WIA2) {
++		LOG_WRN("Falling back to AKM09918C ID [0x%02x 0x%02x]", buffer[0], buffer[1]);
++		rc = 0;
++	} else {
++		LOG_ERR("Wrong who-am-i value: got [0x%02x 0x%02x], expected [0x%02x 0x%02x] or [0x%02x 0x%02x]",
++			buffer[0], buffer[1], AKM09918C_WIA1, AKM09920C_WIA2, AKM09918C_WIA1,
++			AKM09918C_WIA2);
++		rc = -EINVAL;
+ 	}
+ 
+-	return 0;
++	return rc;
+ }
+ 
+ static int akm09918c_init(const struct device *dev)
+@@ -222,8 +280,8 @@ static int akm09918c_init(const struct device *dev)
+ 	rc = i2c_reg_write_byte_dt(&cfg->i2c, AKM09918C_REG_CNTL3,
+ 				   FIELD_PREP(AKM09918C_CNTL3_SRST, 1));
+ 	if (rc != 0) {
+-		LOG_ERR("Failed to soft reset");
+-		return -EIO;
++		LOG_ERR("Failed to soft reset (rc=%d)", rc);
++		return rc;
+ 	}
+ 
+ 	/* check chip ID */
+diff --git a/drivers/sensor/asahi_kasei/akm09918c/akm09918c_async.c b/drivers/sensor/asahi_kasei/akm09918c/akm09918c_async.c
+index 8b983adbf54..96ba5919123 100644
+--- a/drivers/sensor/asahi_kasei/akm09918c/akm09918c_async.c
++++ b/drivers/sensor/asahi_kasei/akm09918c/akm09918c_async.c
+@@ -40,6 +40,7 @@ void akm09918c_submit(const struct device *dev, struct rtio_iodev_sqe *iodev_sqe
+ 	struct akm09918c_data *data = dev->data;
+ 	const struct sensor_chan_spec *const channels = cfg->channels;
+ 	const size_t num_channels = cfg->count;
++	bool has_supported_channel = false;
+ 
+ 	/* Check if the requested channels are supported */
+ 	for (size_t i = 0; i < num_channels; i++) {
+@@ -49,13 +50,21 @@ void akm09918c_submit(const struct device *dev, struct rtio_iodev_sqe *iodev_sqe
+ 		case SENSOR_CHAN_MAGN_Z:
+ 		case SENSOR_CHAN_MAGN_XYZ:
+ 		case SENSOR_CHAN_ALL:
++			has_supported_channel = true;
+ 			break;
+ 		default:
+-			LOG_ERR("Unsupported channel type %d", channels[i].chan_type);
+-			rtio_iodev_sqe_err(iodev_sqe, -ENOTSUP);
+-			return;
++			/* Ignore unrelated channel requests; shell 'sensor get' may include many. */
++			LOG_DBG("Ignoring unsupported channel type %d", channels[i].chan_type);
++			break;
+ 		}
+ 	}
++
++	if (!has_supported_channel) {
++		LOG_ERR("No supported magnetic channel requested");
++		rtio_iodev_sqe_err(iodev_sqe, -ENOTSUP);
++		return;
++	}
++
+ 	struct rtio_sqe *writeByte_sqe = i2c_rtio_copy_reg_write_byte(
+ 		data->rtio_ctx, data->iodev, AKM09918C_REG_CNTL2, AKM09918C_CNTL2_SINGLE_MEASURE);
+ 	struct rtio_sqe *cb_sqe = rtio_sqe_acquire(data->rtio_ctx);
+@@ -118,10 +127,12 @@ void akm09918_async_fetch(struct k_work *work)
+ 	const struct sensor_read_config *cfg = ctx->iodev_sqe->sqe.iodev->data;
+ 	const struct device *dev = cfg->sensor;
+ 	struct akm09918c_data *data = dev->data;
++	const struct akm09918c_config *drv_cfg = dev->config;
+ 	uint32_t req_buf_len = sizeof(struct akm09918c_encoded_data);
+ 	uint32_t buf_len;
+ 	uint8_t *buf;
+ 	struct akm09918c_encoded_data *edata;
++	uint8_t hxl, hxh, hyl, hyh, hzl, hzh;
+ 	int rc;
+ 
+ 	/* Get the buffer for the frame, it may be allocated dynamically by the rtio context */
+@@ -132,25 +143,76 @@ void akm09918_async_fetch(struct k_work *work)
+ 		return;
+ 	}
+ 	edata = (struct akm09918c_encoded_data *)buf;
+-
+-	struct rtio_sqe *burstRead_sqe =
+-		i2c_rtio_copy_reg_burst_read(data->rtio_ctx, data->iodev, AKM09918C_REG_ST1,
+-					     &(edata->reading), sizeof(edata->reading));
+-
+ 	edata->header.timestamp = ctx->timestamp;
+ 
+-	struct rtio_sqe *cb_sqe = rtio_sqe_acquire(data->rtio_ctx);
++	/* See blocking path rationale: use per-register reads for compatibility. */
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_ST1, &edata->reading.st1);
++	if (rc != 0) {
++		LOG_ERR("Failed to read ST1 (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
+ 
+-	if (burstRead_sqe == NULL || cb_sqe == NULL) {
+-		rtio_sqe_drop_all(data->rtio_ctx);
+-		rtio_iodev_sqe_err(ctx->iodev_sqe, -ENOMEM);
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_HXL, &hxl);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HXL (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_HXH, &hxh);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HXH (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_HYL, &hyl);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HYL (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_HYH, &hyh);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HYH (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_HZL, &hzl);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HZL (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_HZH, &hzh);
++	if (rc != 0) {
++		LOG_ERR("Failed to read HZH (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_TMPS, &edata->reading.tmps);
++	if (rc != 0) {
++		LOG_ERR("Failed to read TMPS (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++	rc = i2c_reg_read_byte_dt(&drv_cfg->i2c, AKM09918C_REG_ST2, &edata->reading.st2);
++	if (rc != 0) {
++		LOG_ERR("Failed to read ST2 (rc=%d)", rc);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, rc);
++		return;
++	}
++
++	if (FIELD_GET(AKM09918C_ST1_DRDY, edata->reading.st1) == 0) {
++		LOG_ERR("Data not ready, st1=0x%02x", edata->reading.st1);
++		rtio_iodev_sqe_err(ctx->iodev_sqe, -EBUSY);
+ 		return;
+ 	}
+ 
+-	rtio_sqe_prep_callback_no_cqe(cb_sqe, akm09918_complete_cb, (void *)ctx->iodev_sqe, NULL);
++	edata->reading.data[0] = (int16_t)sys_le16_to_cpu((uint16_t)hxl | ((uint16_t)hxh << 8));
++	edata->reading.data[1] = (int16_t)sys_le16_to_cpu((uint16_t)hyl | ((uint16_t)hyh << 8));
++	edata->reading.data[2] = (int16_t)sys_le16_to_cpu((uint16_t)hzl | ((uint16_t)hzh << 8));
+ 
+-	burstRead_sqe->flags |= RTIO_SQE_CHAINED;
+-	rtio_submit(data->rtio_ctx, 0);
++	rtio_iodev_sqe_ok(ctx->iodev_sqe, 0);
+ }
+ 
+ void akm09918_complete_cb(struct rtio *rtio_ctx, const struct rtio_sqe *sqe, int result, void *arg0)
+diff --git a/drivers/sensor/asahi_kasei/akm09918c/akm09918c_decoder.c b/drivers/sensor/asahi_kasei/akm09918c/akm09918c_decoder.c
+index b282e9f8347..7a5737b699e 100644
+--- a/drivers/sensor/asahi_kasei/akm09918c/akm09918c_decoder.c
++++ b/drivers/sensor/asahi_kasei/akm09918c/akm09918c_decoder.c
+@@ -12,7 +12,10 @@ static int akm09918c_decoder_get_frame_count(const uint8_t *buffer,
+ 					     uint16_t *frame_count)
+ {
+ 	ARG_UNUSED(buffer);
+-	ARG_UNUSED(chan_spec);
++
++	if (chan_spec.chan_idx != 0) {
++		return -ENOTSUP;
++	}
+ 
+ 	/* This sensor lacks a FIFO; there will always only be one frame at a time. */
+ 	*frame_count = 1;
+@@ -26,6 +29,9 @@ static int akm09918c_decoder_get_size_info(struct sensor_chan_spec chan_spec, si
+ 	case SENSOR_CHAN_MAGN_X:
+ 	case SENSOR_CHAN_MAGN_Y:
+ 	case SENSOR_CHAN_MAGN_Z:
++		*base_size = sizeof(struct sensor_q31_data);
++		*frame_size = sizeof(struct sensor_q31_sample_data);
++		return 0;
+ 	case SENSOR_CHAN_MAGN_XYZ:
+ 		*base_size = sizeof(struct sensor_three_axis_data);
+ 		*frame_size = sizeof(struct sensor_three_axis_sample_data);
+@@ -55,6 +61,10 @@ static int akm09918c_decoder_decode(const uint8_t *buffer, struct sensor_chan_sp
+ {
+ 	const struct akm09918c_encoded_data *edata = (const struct akm09918c_encoded_data *)buffer;
+ 
++	if (chan_spec.chan_idx != 0) {
++		return -ENOTSUP;
++	}
++
+ 	if (*fit != 0) {
+ 		return 0;
+ 	}
+@@ -62,13 +72,35 @@ static int akm09918c_decoder_decode(const uint8_t *buffer, struct sensor_chan_sp
+ 	switch (chan_spec.chan_type) {
+ 	case SENSOR_CHAN_MAGN_X:
+ 	case SENSOR_CHAN_MAGN_Y:
+-	case SENSOR_CHAN_MAGN_Z:
++	case SENSOR_CHAN_MAGN_Z: {
++		struct sensor_q31_data *out = data_out;
++		q31_t value;
++
++		out->header.base_timestamp_ns = edata->header.timestamp;
++		out->header.reading_count = 1;
++		out->shift = AKM09918C_SHIFT;
++		out->readings[0].timestamp_delta = 0;
++
++		if (chan_spec.chan_type == SENSOR_CHAN_MAGN_X) {
++			akm09918c_convert_raw_to_q31(edata->reading.data[0], &value);
++		} else if (chan_spec.chan_type == SENSOR_CHAN_MAGN_Y) {
++			akm09918c_convert_raw_to_q31(edata->reading.data[1], &value);
++		} else {
++			akm09918c_convert_raw_to_q31(edata->reading.data[2], &value);
++		}
++
++		out->readings[0].value = value;
++		*fit = 1;
++
++		return 1;
++	}
+ 	case SENSOR_CHAN_MAGN_XYZ: {
+ 		struct sensor_three_axis_data *out = data_out;
+ 
+ 		out->header.base_timestamp_ns = edata->header.timestamp;
+ 		out->header.reading_count = 1;
+ 		out->shift = AKM09918C_SHIFT;
++		out->readings[0].timestamp_delta = 0;
+ 
+ 		akm09918c_convert_raw_to_q31(edata->reading.data[0], &out->readings[0].x);
+ 		akm09918c_convert_raw_to_q31(edata->reading.data[1], &out->readings[0].y);
+diff --git a/drivers/sensor/asahi_kasei/akm09918c/akm09918c_reg.h b/drivers/sensor/asahi_kasei/akm09918c/akm09918c_reg.h
+index a9d7beeb735..a1649992aae 100644
+--- a/drivers/sensor/asahi_kasei/akm09918c/akm09918c_reg.h
++++ b/drivers/sensor/asahi_kasei/akm09918c/akm09918c_reg.h
+@@ -30,6 +30,7 @@
+ /* Who-I-Am register values */
+ #define AKM09918C_WIA1 0x48
+ #define AKM09918C_WIA2 0x0c
++#define AKM09920C_WIA2 0x0f
+ 
+ /* ST1 values */
+ #define AKM09918C_ST1_DRDY BIT(0)
+ 
+diff --git a/samples/subsys/shell/shell_module/prj.conf b/samples/subsys/shell/shell_module/prj.conf
+index fe313f2c8c4..ed9c1a35151 100644
+--- a/samples/subsys/shell/shell_module/prj.conf
++++ b/samples/subsys/shell/shell_module/prj.conf
+@@ -18,3 +18,7 @@ CONFIG_I3C=y
+ CONFIG_I3C_SHELL=y
+ CONFIG_I2C=y
+ CONFIG_I2C_SHELL=y
++CONFIG_SENSOR=y
++CONFIG_SENSOR_SHELL=y
++CONFIG_SENSOR_INFO=y
++CONFIG_AKM09918C=y

@@ -1,0 +1,143 @@
+From: vitoli <vito.li@synaptics.com>
+Date: Tue, 17 Nov 2026 18:00:00 +0800
+Subject: [PATCH] bluetooth: sdp: never block the RX thread on the SDP response pool
+
+The SDP service-role response pool is sized by CONFIG_BT_MAX_CONN
+(typically 1 buffer). A peer that pipelines SDP requests - Bose
+earbuds send the SSAR continuation query ~9 ms after the first one,
+before the first response has been ACKed and its buffer freed by the
+L2CAP TX queue - finds the pool empty on the second request. The
+service role runs on the Bluetooth RX thread, so net_buf_alloc with
+K_FOREVER blocks it forever: HCI RX backs up, the h4 rx.fifo fills,
+RX buffers exhaust and every thread waiting on a synchronous HCI
+command deadlocks. Observed as a total system hang right after the
+earbuds' second SDP query on reconnect (no fault dump, dead shell).
+
+- bt_sdp_create_pdu() now allocates with K_NO_WAIT; the four
+  service-role call sites drop the request with a warning when no
+  buffer is available (the peer retries).
+- Client-role sites (our own SDP queries / service registration, which
+  run from application threads) keep the blocking variant via
+  bt_sdp_create_pdu_blocking().
+- Enlarge the pool to at least 4 buffers so a pipelined continuation
+  normally finds a free buffer and is answered instead of dropped.
+
+Mirrors the upstream fix "bluetooth: classic: sdp: remove K_FOREVER
+from service buf allocation" (adapted; upstream does not apply
+cleanly on top of porting_a2dp_src_sink_profile.patch).
+
+Depends on: porting_a2dp_src_sink_profile.patch (sdp.c context).
+
+---
+--- a/subsys/bluetooth/host/classic/sdp.c	2026-11-17 18:30:39.441424508 +0800
++++ b/subsys/bluetooth/host/classic/sdp.c	2026-11-17 18:30:25.514357002 +0800
+@@ -76,8 +76,12 @@
+ 
+ static struct bt_sdp bt_sdp_pool[CONFIG_BT_MAX_CONN];
+ 
+-/* Pool for outgoing SDP packets */
+-NET_BUF_POOL_FIXED_DEFINE(sdp_pool, CONFIG_BT_MAX_CONN, BT_L2CAP_BUF_SIZE(SDP_MTU),
++/* Pool for outgoing SDP packets. At least 4 buffers: a peer may pipeline
++ * SDP requests (continuation query arriving before the previous response
++ * has been ACKed and its buffer freed by the L2CAP TX queue), and with a
++ * single buffer the second request would find the pool empty.
++ */
++NET_BUF_POOL_FIXED_DEFINE(sdp_pool, MAX(CONFIG_BT_MAX_CONN, 4), BT_L2CAP_BUF_SIZE(SDP_MTU),
+ 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
+ 
+ #define SDP_CLIENT_CHAN(_ch) CONTAINER_OF(_ch, struct bt_sdp_client, chan.chan)
+@@ -231,6 +235,22 @@
+  */
+ static struct net_buf *bt_sdp_create_pdu(void)
+ {
++	/* Service-role allocation must never block: the pool is sized by
++	 * CONFIG_BT_MAX_CONN (typically 1), and a peer that pipelines SDP
++	 * requests (Bose earbuds send the continuation query before the
++	 * first response has been ACKed, so its buffer is still held by the
++	 * L2CAP TX queue) would otherwise block the RX thread forever on
++	 * net_buf_alloc(K_FOREVER) - taking the whole BT stack down.
++	 * Return NULL when the pool is empty; callers drop the request.
++	 */
++	return bt_l2cap_create_pdu_timeout(&sdp_pool, sizeof(struct bt_sdp_hdr),
++					   K_NO_WAIT);
++}
++
++static struct net_buf *bt_sdp_create_pdu_blocking(void)
++{
++	/* Client-role allocation (our own SDP queries, service registration):
++	 * runs from application threads, blocking is acceptable. */
+ 	return bt_l2cap_create_pdu(&sdp_pool, sizeof(struct bt_sdp_hdr));
+ }
+ 
+@@ -287,6 +307,10 @@
+ 	LOG_DBG("tid %u, error %u", tid, err);
+ 
+ 	buf = bt_sdp_create_pdu();
++	if (!buf) {
++		LOG_WRN("SDP: no response buffer, dropping error response (tid %u)", tid);
++		return;
++	}
+ 
+ 	net_buf_add_be16(buf, err);
+ 
+@@ -678,6 +702,10 @@
+ 	LOG_DBG("max_rec_count %u, cont_recs %u", max_rec_count, cont_recs);
+ 
+ 	resp_buf = bt_sdp_create_pdu();
++	if (!resp_buf) {
++		LOG_WRN("SDP: no response buffer, dropping search request (tid %u)", tid);
++		return BT_SDP_INVALID_SYNTAX;
++	}
+ 	rsp = net_buf_add(resp_buf, sizeof(*rsp));
+ 
+ 	SYS_SLIST_FOR_EACH_CONTAINER_SAFE(&sdp_db, record, next, node) {
+@@ -1344,6 +1372,10 @@
+ 	}
+ 
+ 	rsp_buf = bt_sdp_create_pdu();
++	if (!rsp_buf) {
++		LOG_WRN("SDP: no response buffer, dropping attribute request (tid %u)", tid);
++		return BT_SDP_INVALID_SYNTAX;
++	}
+ 	rsp = net_buf_add(rsp_buf, sizeof(*rsp));
+ 
+ 	/* cont_state_size should include 1 byte header */
+@@ -1473,6 +1505,11 @@
+ 		state.last_att, state.last_att_index);
+ 
+ 	rsp_buf = bt_sdp_create_pdu();
++	if (!rsp_buf) {
++		LOG_WRN("SDP: no response buffer, dropping search-attribute request (tid %u)",
++			tid);
++		return BT_SDP_INVALID_SYNTAX;
++	}
+ 
+ 	rsp = net_buf_add(rsp_buf, sizeof(*rsp));
+ 
+@@ -2040,7 +2077,7 @@
+ 	/* Update context param directly. */
+ 	session->param = param;
+ 
+-	buf = bt_sdp_create_pdu();
++	buf = bt_sdp_create_pdu_blocking();
+ 
+ 	/* BT_SDP_SEQ8 means length of sequence is on additional next byte */
+ 	net_buf_add_u8(buf, BT_SDP_SEQ8);
+@@ -2184,7 +2221,7 @@
+ 		return -ENOMEM;
+ 	}
+ 
+-	buf = bt_sdp_create_pdu();
++	buf = bt_sdp_create_pdu_blocking();
+ 
+ 	/* Add service record handle  */
+ 	net_buf_add_be32(buf, param->handle);
+@@ -2256,7 +2293,7 @@
+ 		}
+ 	}
+ 
+-	buf = bt_sdp_create_pdu();
++	buf = bt_sdp_create_pdu_blocking();
+ 
+ 	/* BT_SDP_SEQ8 means length of sequence is on additional next byte */
+ 	net_buf_add_u8(buf, BT_SDP_SEQ8);

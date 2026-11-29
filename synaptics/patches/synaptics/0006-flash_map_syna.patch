@@ -1,0 +1,2820 @@
+From d605c153037e23d32132dd73fbe35f55434acc82 Mon Sep 17 00:00:00 2001
+From: Akhil Nerella <Akhil.Nerella@synaptics.com>
+Date: Thu, 5 Nov 2026 07:31:52 +0000
+Subject: [PATCH] flash_map_syna_nand_rev2
+
+---
+ drivers/disk/Kconfig.ftl                      |   2 +-
+ drivers/disk/ftl_dhara.c                      |  18 +
+ subsys/storage/CMakeLists.txt                 |   1 +
+ subsys/storage/Kconfig                        |   1 +
+ subsys/storage/flash_map_syna/CMakeLists.txt  |  10 +
+ subsys/storage/flash_map_syna/Kconfig         |  24 +
+ .../flash_map_syna/flash_map_default.c        | 119 +++
+ .../storage/flash_map_syna/flash_map_syna.c   | 533 ++++++++++
+ .../flash_map_syna/syna_flash_backend_disk.c  | 910 ++++++++++++++++++
+ .../flash_map_syna/syna_flash_backend_disk.h  |  34 +
+ .../flash_map_syna/syna_flash_backend_emmc.c  | 675 +++++++++++++
+ .../flash_map_syna/syna_flash_backend_emmc.h  |  34 +
+ .../flash_map_syna/syna_flash_backend_xspi.c  | 284 ++++++
+ .../flash_map_syna/syna_flash_backend_xspi.h  |  34 +
+ 14 files changed, 2678 insertions(+), 1 deletion(-)
+ create mode 100644 subsys/storage/flash_map_syna/CMakeLists.txt
+ create mode 100644 subsys/storage/flash_map_syna/Kconfig
+ create mode 100644 subsys/storage/flash_map_syna/flash_map_default.c
+ create mode 100644 subsys/storage/flash_map_syna/flash_map_syna.c
+ create mode 100644 subsys/storage/flash_map_syna/syna_flash_backend_disk.c
+ create mode 100644 subsys/storage/flash_map_syna/syna_flash_backend_disk.h
+ create mode 100644 subsys/storage/flash_map_syna/syna_flash_backend_emmc.c
+ create mode 100644 subsys/storage/flash_map_syna/syna_flash_backend_emmc.h
+ create mode 100644 subsys/storage/flash_map_syna/syna_flash_backend_xspi.c
+ create mode 100644 subsys/storage/flash_map_syna/syna_flash_backend_xspi.h
+
+diff --git a/drivers/disk/Kconfig.ftl b/drivers/disk/Kconfig.ftl
+index 9f78c83d470..38bb1a41f93 100644
+--- a/drivers/disk/Kconfig.ftl
++++ b/drivers/disk/Kconfig.ftl
+@@ -7,7 +7,7 @@ config DISK_DRIVER_FTL
+ 	depends on ZEPHYR_DHARA_MODULE
+ 	depends on DT_HAS_ZEPHYR_FTL_DHARA_ENABLED
+ 	select FLASH
+-	select FLASH_MAP
++	select FLASH_MAP_SYNA
+ 	select FLASH_EX_OP_ENABLED
+ 	help
+ 	  Enable flash translation layer disk driver for NAND flashes.
+diff --git a/drivers/disk/ftl_dhara.c b/drivers/disk/ftl_dhara.c
+index d7f01a29247..cec4c19b737 100644
+--- a/drivers/disk/ftl_dhara.c
++++ b/drivers/disk/ftl_dhara.c
+@@ -497,6 +497,24 @@ static int disk_ftl_access_ioctl(struct disk_info *disk, uint8_t cmd, void *buff
+ 		}
+ 		break;
+ 
++	case DISK_IOCTL_RESERVED:  /* For Logical Format */
++		acquire_disk(disk);
++		if (!ctx->initialised) {
++			release_disk(disk);
++			return -EINVAL;
++		}
++
++		dhara_map_clear(&ctx->dhara_map);
++		ret = dhara_map_sync(&ctx->dhara_map, &err);
++		release_disk(disk);
++		if (ret != 0) {
++			LOG_ERR("dhara_map_clear sync failed with error %d", err);
++			return -EIO;
++		}
++
++		LOG_DBG("Dhara FTL map formatted");
++		break;
++
+ 	case DISK_IOCTL_CTRL_INIT:
+ 		return disk_ftl_access_init(disk);
+ 
+diff --git a/subsys/storage/CMakeLists.txt b/subsys/storage/CMakeLists.txt
+index ed94d1920ba..0e78c4e6d53 100644
+--- a/subsys/storage/CMakeLists.txt
++++ b/subsys/storage/CMakeLists.txt
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: Apache-2.0
+ 
+ add_subdirectory_ifdef(CONFIG_FLASH_MAP  flash_map)
++add_subdirectory_ifdef(CONFIG_FLASH_MAP_SYNA  flash_map_syna)
+ add_subdirectory_ifdef(CONFIG_STREAM_FLASH stream)
+diff --git a/subsys/storage/Kconfig b/subsys/storage/Kconfig
+index 6d78778449c..440560a3d62 100644
+--- a/subsys/storage/Kconfig
++++ b/subsys/storage/Kconfig
+@@ -6,6 +6,7 @@
+ menu "Storage"
+ 
+ source "subsys/storage/flash_map/Kconfig"
++source "subsys/storage/flash_map_syna/Kconfig"
+ source "subsys/storage/stream/Kconfig"
+ 
+ endmenu
+diff --git a/subsys/storage/flash_map_syna/CMakeLists.txt b/subsys/storage/flash_map_syna/CMakeLists.txt
+new file mode 100644
+index 00000000000..9fea40ed592
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/CMakeLists.txt
+@@ -0,0 +1,10 @@
++
++zephyr_library()
++
++zephyr_library_sources_ifdef(CONFIG_FLASH_MAP_SYNA flash_map_default.c)
++zephyr_library_sources_ifdef(CONFIG_FLASH_MAP_SYNA flash_map_syna.c)
++zephyr_library_sources_ifdef(CONFIG_FLASH_MAP_SYNA syna_flash_backend_xspi.c)
++zephyr_library_sources_ifdef(CONFIG_FLASH_MAP_SYNA syna_flash_backend_emmc.c)
++zephyr_library_sources_ifdef(CONFIG_FLASH_MAP_SYNA syna_flash_backend_disk.c)
++
++zephyr_include_directories(.)
+diff --git a/subsys/storage/flash_map_syna/Kconfig b/subsys/storage/flash_map_syna/Kconfig
+new file mode 100644
+index 00000000000..ba0b1431588
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/Kconfig
+@@ -0,0 +1,24 @@
++
++config FLASH_MAP_SYNA
++	bool "Use Synaptics flash map"
++	depends on MMC_STACK
++	depends on FLASH
++	default n
++	help
++	  Use the Synaptics flash map implementation instead of Zephyr
++	  default subsys/storage/flash_map backend.
++
++config SYNA_FLASH_DISK_BUFFER_SIZE
++	int "Disk buffer size for Synaptics flash map"
++	depends on FLASH_MAP_SYNA
++	default 4096
++	help
++	  Buffer size in bytes for the Synaptics disk backend. This must be
++	  greater than or equal to the NAND page size of the selected partition.
++
++config SYNA_FLASH_EMMC_WRITE_VERIFY
++	bool "Verify eMMC writes by reading data back"
++	depends on FLASH_MAP_SYNA
++	default n
++	help
++	  Read back and compare eMMC write data after each write operation.
+diff --git a/subsys/storage/flash_map_syna/flash_map_default.c b/subsys/storage/flash_map_syna/flash_map_default.c
+new file mode 100644
+index 00000000000..3dbdc0367bc
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/flash_map_default.c
+@@ -0,0 +1,119 @@
++/*
++ * Copyright (c) 2017-2024 Nordic Semiconductor ASA
++ * Copyright (c) 2015 Runtime Inc
++ * Copyright (c) 2023 Sensorfy B.V.
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <zephyr/device.h>
++#include <zephyr/kernel.h>
++#include <zephyr/storage/flash_map.h>
++#include <zephyr/devicetree/fixed-partitions.h>
++#include <zephyr/devicetree/mapped-partition.h>
++
++#if CONFIG_FLASH_MAP_LABELS
++#define FLASH_AREA_FOO(part, mtd_from_partition)			\
++	{.fa_id = DT_PARTITION_ID(part),				\
++	 .fa_off = PARTITION_NODE_OFFSET(part),				\
++	 .fa_dev = DEVICE_DT_GET(mtd_from_partition(part)),	        \
++	 .fa_size = DT_REG_SIZE(part),					\
++	 .fa_label = DT_PROP_OR(part, label, NULL),	},
++
++#define MAPPED_AREA(part)						\
++	{.fa_id = DT_MAPPED_PARTITION_ID(part),				\
++	 .fa_off = PARTITION_NODE_OFFSET(part),				\
++	 .fa_dev = DEVICE_DT_GET(DT_MTD_FROM_MAPPED_PARTITION(part)),	\
++	 .fa_size = DT_REG_SIZE(part),					\
++	 .fa_label = DT_PROP_OR(part, label, NULL),	},
++#else
++#define FLASH_AREA_FOO(part, mtd_from_partition)			\
++	{.fa_id = DT_PARTITION_ID(part),				\
++	 .fa_off = PARTITION_NODE_OFFSET(part),				\
++	 .fa_dev = DEVICE_DT_GET(mtd_from_partition(part)),	        \
++	 .fa_size = DT_REG_SIZE(part), },
++
++#define MAPPED_AREA(part)						\
++	{.fa_id = DT_MAPPED_PARTITION_ID(part),				\
++	 .fa_off = PARTITION_NODE_OFFSET(part),				\
++	 .fa_dev = DEVICE_DT_GET(DT_MTD_FROM_MAPPED_PARTITION(part)),	\
++	 .fa_size = DT_REG_SIZE(part), },
++#endif
++
++#define FLASH_AREA_FOOO(part)	\
++	COND_CODE_1(DT_NODE_HAS_COMPAT(DT_PARENT(part), fixed_partitions), ( \
++		COND_CODE_1(DT_NODE_HAS_STATUS_OKAY(DT_MTD_FROM_PARTITION(part)), \
++			(FLASH_AREA_FOO(part, DT_MTD_FROM_PARTITION)), ())), ( \
++		COND_CODE_1(DT_NODE_HAS_STATUS_OKAY(DT_MTD_FROM_FIXED_SUBPARTITION(part)), \
++			(FLASH_AREA_FOO(part, DT_MTD_FROM_FIXED_SUBPARTITION)), ())))
++
++#define MAPPED_AREA_FOREACH(part)								\
++	COND_CODE_1(UTIL_AND(DT_NODE_HAS_STATUS_OKAY(part),					\
++			     DT_NODE_HAS_STATUS_OKAY(DT_MTD_FROM_MAPPED_PARTITION(part))),	\
++		    (MAPPED_AREA(part)), ())
++
++#define FOREACH_PARTITION(n) DT_FOREACH_CHILD(n, FLASH_AREA_FOOO)
++
++/* We iterate over all compatible 'fixed-partitions' nodes and
++ * use DT_FOREACH_CHILD to iterate over all the partitions for that
++ * 'fixed-partitions' node.  This way we build a global partition map
++ */
++const struct flash_area default_flash_map[] = {
++	DT_FOREACH_STATUS_OKAY(zephyr_mapped_partition, MAPPED_AREA_FOREACH)
++	DT_FOREACH_STATUS_OKAY(fixed_partitions, FOREACH_PARTITION)
++	DT_FOREACH_STATUS_OKAY(fixed_subpartitions, FOREACH_PARTITION)
++};
++
++const int flash_map_entries = ARRAY_SIZE(default_flash_map);
++const struct flash_area *flash_map = default_flash_map;
++
++/* Generate objects representing each partition in system. In the end only
++ * objects referenced by code will be included into build.
++ */
++#define DEFINE_PARTITION(part) DEFINE_PARTITION_1(part, DT_DEP_ORD(part))
++#define DEFINE_PARTITION_1(part, ord)							\
++	COND_CODE_1(DT_NODE_HAS_STATUS_OKAY(DT_MTD_FROM_PARTITION(part)),		\
++		    (DEFINE_PARTITION_0(part, ord)), ())
++#define DEFINE_PARTITION_0(part, ord)							\
++	const struct flash_area DT_CAT(global_zephyr_mapped_partition_ORD_, ord) = {	\
++		.fa_id = DT_PARTITION_ID(part),						\
++		.fa_off = PARTITION_NODE_OFFSET(part),					\
++		.fa_dev = DEVICE_DT_GET(DT_MTD_FROM_PARTITION(part)),			\
++		.fa_size = DT_REG_SIZE(part),						\
++	};
++
++DT_FOREACH_STATUS_OKAY(zephyr_mapped_partition, DEFINE_PARTITION)
++
++#undef DEFINE_PARTITION
++#undef DEFINE_PARTITION_1
++#undef DEFINE_PARTITION_0
++
++#define DEFINE_PARTITION(part) DEFINE_PARTITION_1(part, DT_DEP_ORD(part))
++#define DEFINE_PARTITION_1(part, ord)							\
++	COND_CODE_1(DT_NODE_HAS_STATUS_OKAY(DT_MTD_FROM_PARTITION(part)),		\
++		(DEFINE_PARTITION_0(part, ord)), ())
++#define DEFINE_PARTITION_0(part, ord)							\
++	const struct flash_area DT_CAT(global_fixed_partition_ORD_, ord) = {		\
++		.fa_id = DT_FIXED_PARTITION_ID(part),					\
++		.fa_off = PARTITION_NODE_OFFSET(part),					\
++		.fa_dev = DEVICE_DT_GET(DT_MTD_FROM_PARTITION(part)),			\
++		.fa_size = DT_REG_SIZE(part),						\
++	};
++
++#define FOR_EACH_PARTITION_TABLE(table) DT_FOREACH_CHILD(table, DEFINE_PARTITION)
++DT_FOREACH_STATUS_OKAY(fixed_partitions, FOR_EACH_PARTITION_TABLE)
++
++#define DEFINE_SUBPARTITION(part) DEFINE_SUBPARTITION_1(part, DT_DEP_ORD(part))
++#define DEFINE_SUBPARTITION_1(part, ord)						\
++	COND_CODE_1(DT_NODE_HAS_STATUS_OKAY(DT_MTD_FROM_FIXED_SUBPARTITION(part)),	\
++		(DEFINE_SUBPARTITION_0(part, ord)), ())
++#define DEFINE_SUBPARTITION_0(part, ord)						\
++	const struct flash_area DT_CAT(global_fixed_subpartition_ORD_, ord) = {		\
++		.fa_id = DT_PARTITION_ID(part),						\
++		.fa_off = PARTITION_NODE_OFFSET(part),					\
++		.fa_dev = DEVICE_DT_GET(DT_MTD_FROM_FIXED_SUBPARTITION(part)),		\
++		.fa_size = DT_REG_SIZE(part),						\
++	};
++
++#define FOR_EACH_SUBPARTITION_TABLE(table) DT_FOREACH_CHILD(table, DEFINE_SUBPARTITION)
++DT_FOREACH_STATUS_OKAY(fixed_subpartitions, FOR_EACH_SUBPARTITION_TABLE)
+diff --git a/subsys/storage/flash_map_syna/flash_map_syna.c b/subsys/storage/flash_map_syna/flash_map_syna.c
+new file mode 100644
+index 00000000000..cac04056613
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/flash_map_syna.c
+@@ -0,0 +1,533 @@
++/*
++ * Copyright 2026, Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <errno.h>
++
++#include <zephyr/kernel.h>
++#include <zephyr/device.h>
++#include <zephyr/devicetree.h>
++#include <zephyr/devicetree/partitions.h>
++#include <zephyr/drivers/flash.h>
++#include <zephyr/storage/flash_map.h>
++#include <zephyr/logging/log.h>
++#include <zephyr/sys/sys_io.h>
++#include <soc.h>
++
++#include <syna_flash_backend_disk.h>
++#include <syna_flash_backend_emmc.h>
++#include <syna_flash_backend_xspi.h>
++
++LOG_MODULE_REGISTER(flash_map_syna, LOG_LEVEL_INF);
++
++extern const struct flash_area *flash_map;
++extern const int flash_map_entries;
++
++#define BOOTSRC_MASK       0x07U
++
++#define BOOTSRC_USB_CDC    0x00U
++#define BOOTSRC_XSPI       0x01U
++#define BOOTSRC_UART       0x02U
++#define BOOTSRC_SPI_NAND   0x03U
++#define BOOTSRC_EMMC       0x04U
++#define BOOTSRC_SPI_SLAVE  0x05U
++
++enum syna_flash_backend {
++	SYNA_BACKEND_UNKNOWN = 0,
++	SYNA_BACKEND_DEFAULT,
++	SYNA_BACKEND_DISK,
++	SYNA_BACKEND_EMMC,
++};
++
++struct syna_flash_ops {
++	int (*has_driver)(const struct flash_area *fa);
++	const struct device *(*get_device)(const struct flash_area *fa);
++	int (*read)(const struct flash_area *fa, off_t off, void *dst, size_t len);
++	int (*write)(const struct flash_area *fa, off_t off, const void *src, size_t len);
++	int (*erase)(const struct flash_area *fa, off_t off, size_t len);
++	int (*copy)(const struct flash_area *src_fa, off_t src_off,
++		    const struct flash_area *dst_fa, off_t dst_off,
++		    off_t len, uint8_t *buf, size_t buf_size);
++	int (*flatten)(const struct flash_area *fa, off_t off, size_t len);
++	uint32_t (*align)(const struct flash_area *fa);
++	uint8_t (*erased_val)(const struct flash_area *fa);
++	int (*device_base)(uint8_t fd_id, uintptr_t *ret);
++	int (*sector_from_off)(off_t off, struct flash_sector *sector);
++	uint8_t (*get_device_id)(const struct flash_area *fa);
++	int (*get_sector)(const struct flash_area *fa, off_t off,
++			  struct flash_sector *sector);
++	int (*get_sectors)(const struct flash_area *fa, uint32_t *count,
++			   struct flash_sector *sectors);
++};
++
++static const struct syna_flash_ops s_default_ops = {
++	.has_driver = flash_area_xspi_has_driver,
++	.get_device = flash_area_xspi_get_device,
++	.read = flash_area_xspi_read,
++	.write = flash_area_xspi_write,
++	.erase = flash_area_xspi_erase,
++	.copy = flash_area_xspi_copy,
++	.flatten = flash_area_xspi_flatten,
++	.align = flash_area_xspi_align,
++	.erased_val = flash_area_xspi_erased_val,
++	.device_base = flash_area_xspi_device_base,
++	.sector_from_off = flash_area_xspi_sector_from_off,
++	.get_device_id = flash_area_xspi_get_device_id,
++	.get_sector = flash_area_xspi_get_sector,
++	.get_sectors = flash_area_xspi_get_sectors,
++};
++
++static const struct syna_flash_ops s_emmc_ops = {
++	.has_driver = flash_area_emmc_has_driver,
++	.get_device = flash_area_emmc_get_device,
++	.read = flash_area_emmc_read,
++	.write = flash_area_emmc_write,
++	.erase = flash_area_emmc_erase,
++	.copy = flash_area_emmc_copy,
++	.flatten = flash_area_emmc_flatten,
++	.align = flash_area_emmc_align,
++	.erased_val = flash_area_emmc_erased_val,
++	.device_base = flash_area_emmc_device_base,
++	.sector_from_off = flash_area_emmc_sector_from_off,
++	.get_device_id = flash_area_emmc_get_device_id,
++	.get_sector = flash_area_emmc_get_sector,
++	.get_sectors = flash_area_emmc_get_sectors,
++};
++
++static const struct syna_flash_ops s_disk_ops = {
++	.has_driver = flash_area_disk_has_driver,
++	.get_device = flash_area_disk_get_device,
++	.read = flash_area_disk_read,
++	.write = flash_area_disk_write,
++	.erase = flash_area_disk_erase,
++	.copy = flash_area_disk_copy,
++	.flatten = flash_area_disk_flatten,
++	.align = flash_area_disk_align,
++	.erased_val = flash_area_disk_erased_val,
++	.device_base = flash_area_disk_device_base,
++	.sector_from_off = flash_area_disk_sector_from_off,
++	.get_device_id = flash_area_disk_get_device_id,
++	.get_sector = flash_area_disk_get_sector,
++	.get_sectors = flash_area_disk_get_sectors,
++};
++
++static enum syna_flash_backend s_backend = SYNA_BACKEND_UNKNOWN;
++static const struct syna_flash_ops *s_ops;
++
++static int syna_backend_init_once(void)
++{
++	uint32_t bootsrc;
++
++	if ((s_backend != SYNA_BACKEND_UNKNOWN) && (s_ops != NULL)) {
++		return 0;
++	}
++
++	bootsrc = sys_read32(AON_SEC_REGS_BASE + BOOT_STRAP_OFFSET) &
++		  BOOTSRC_MASK;
++
++	switch (bootsrc) {
++	case BOOTSRC_XSPI:
++		s_backend = SYNA_BACKEND_DEFAULT;
++		s_ops = &s_default_ops;
++		LOG_INF("bootsrc=0x%x -> XSPI backend", bootsrc);
++		return 0;
++
++	case BOOTSRC_SPI_NAND:
++		s_backend = SYNA_BACKEND_DISK;
++		s_ops = &s_disk_ops;
++		LOG_INF("bootsrc=0x%x -> nand-ftl-disk backend", bootsrc);
++		return 0;
++
++	case BOOTSRC_EMMC:
++		s_backend = SYNA_BACKEND_EMMC;
++		s_ops = &s_emmc_ops;
++		LOG_INF("bootsrc=0x%x -> eMMC backend", bootsrc);
++		return 0;
++
++	case BOOTSRC_SPI_SLAVE:
++		s_backend = SYNA_BACKEND_DEFAULT;
++		s_ops = &s_default_ops;
++		return 0;
++
++	case BOOTSRC_USB_CDC:
++		s_backend = SYNA_BACKEND_DEFAULT;
++		s_ops = &s_default_ops;
++		return 0;
++
++	case BOOTSRC_UART:
++		LOG_ERR("UART boot source is not supported by syna_boot");
++		break;
++	default:
++		LOG_ERR("Unknown boot source: 0x%x", bootsrc);
++		break;
++	}
++
++	return -ENOTSUP;
++}
++
++static int syna_get_flash_ops(const struct syna_flash_ops **ops)
++{
++	int rc;
++
++	if (ops == NULL) {
++		return -EINVAL;
++	}
++
++	rc = syna_backend_init_once();
++	if (rc != 0) {
++		return rc;
++	}
++
++	if (s_ops == NULL) {
++		return -ENODEV;
++	}
++
++	*ops = s_ops;
++	return 0;
++}
++
++static const struct flash_area *syna_lookup_flash_area(int id)
++{
++	if ((flash_map == NULL) || (flash_map_entries <= 0)) {
++		return NULL;
++	}
++
++	for (int i = 0; i < flash_map_entries; i++) {
++		if (flash_map[i].fa_id == id) {
++			return &flash_map[i];
++		}
++	}
++
++	return NULL;
++}
++
++static bool syna_flash_area_in_bounds(const struct flash_area *fa,
++					     off_t off, size_t len)
++{
++	if ((fa == NULL) || (off < 0)) {
++		return false;
++	}
++
++	return ((size_t)off <= fa->fa_size) &&
++		(len <= (fa->fa_size - (size_t)off));
++}
++
++void flash_area_foreach(flash_area_cb_t user_cb, void *user_data)
++{
++	if ((user_cb == NULL) || (flash_map == NULL) ||
++	    (flash_map_entries <= 0)) {
++		return;
++	}
++
++	for (int i = 0; i < flash_map_entries; i++) {
++		user_cb(&flash_map[i], user_data);
++	}
++}
++
++int flash_area_open(uint8_t id, const struct flash_area **fap)
++{
++	const struct flash_area *area;
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if (fap == NULL) {
++		return -EINVAL;
++	}
++
++	*fap = NULL;
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	area = syna_lookup_flash_area(id);
++	if (area == NULL) {
++		return -ENOENT;
++	}
++
++	rc = ops->has_driver(area);
++	if (rc != 0) {
++		LOG_ERR("flash_area_open: has_driver failed id=%u rc=%d",
++			    id, rc);
++		return rc;
++	}
++
++	*fap = area;
++	return 0;
++}
++
++void flash_area_close(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++}
++
++int flash_area_read(const struct flash_area *fa, off_t off, void *dst,
++		    size_t len)
++{
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if (!syna_flash_area_in_bounds(fa, off, len)) {
++		return -EINVAL;
++	}
++
++	if ((len != 0U) && (dst == NULL)) {
++		return -EINVAL;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->read(fa, off, dst, len);
++}
++
++int flash_area_write(const struct flash_area *fa, off_t off, const void *src,
++		     size_t len)
++{
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if (!syna_flash_area_in_bounds(fa, off, len)) {
++		return -EINVAL;
++	}
++
++	if ((len != 0U) && (src == NULL)) {
++		return -EINVAL;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->write(fa, off, src, len);
++}
++
++int flash_area_erase(const struct flash_area *fa, off_t off, size_t len)
++{
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if (!syna_flash_area_in_bounds(fa, off, len)) {
++		return -EINVAL;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->erase(fa, off, len);
++}
++
++int flash_area_copy(const struct flash_area *src_fa, off_t src_off,
++		    const struct flash_area *dst_fa, off_t dst_off,
++		    off_t len, uint8_t *buf, size_t buf_size)
++{
++	const struct syna_flash_ops *ops;
++	size_t copy_len;
++	int rc;
++
++	if (len < 0) {
++		return -EINVAL;
++	}
++
++	copy_len = (size_t)len;
++
++	if (!syna_flash_area_in_bounds(src_fa, src_off, copy_len) ||
++	    !syna_flash_area_in_bounds(dst_fa, dst_off, copy_len)) {
++		return -EINVAL;
++	}
++
++	if ((copy_len != 0U) && ((buf == NULL) || (buf_size == 0U))) {
++		return -EINVAL;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->copy(src_fa, src_off, dst_fa, dst_off, len, buf,
++			 buf_size);
++}
++
++int flash_area_flatten(const struct flash_area *fa, off_t off, size_t len)
++{
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if (!syna_flash_area_in_bounds(fa, off, len)) {
++		return -EINVAL;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->flatten(fa, off, len);
++}
++
++uint32_t flash_area_align(const struct flash_area *fa)
++{
++	const struct syna_flash_ops *ops;
++
++	if ((fa == NULL) || (syna_get_flash_ops(&ops) != 0)) {
++		return 1U;
++	}
++
++	return ops->align(fa);
++}
++
++uint8_t flash_area_erased_val(const struct flash_area *fa)
++{
++	const struct syna_flash_ops *ops;
++
++	if ((fa == NULL) || (syna_get_flash_ops(&ops) != 0)) {
++		return 0xFFU;
++	}
++
++	return ops->erased_val(fa);
++}
++
++int flash_area_has_driver(const struct flash_area *fa)
++{
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if (fa == NULL) {
++		return -EINVAL;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->has_driver(fa);
++}
++
++const struct device *flash_area_get_device(const struct flash_area *fa)
++{
++	const struct syna_flash_ops *ops;
++
++	if ((fa == NULL) || (syna_get_flash_ops(&ops) != 0)) {
++		return NULL;
++	}
++
++	return ops->get_device(fa);
++}
++
++#if CONFIG_FLASH_MAP_LABELS
++const char *flash_area_label(const struct flash_area *fa)
++{
++	return (fa != NULL) ? fa->fa_label : NULL;
++}
++#endif
++
++int flash_area_sector_from_off(off_t off, struct flash_sector *sector)
++{
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if ((off < 0) || (sector == NULL)) {
++		return -EINVAL;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->sector_from_off(off, sector);
++}
++
++uint8_t flash_area_get_device_id(const struct flash_area *fa)
++{
++	const struct syna_flash_ops *ops;
++
++	if ((fa == NULL) || (syna_get_flash_ops(&ops) != 0)) {
++		return 0U;
++	}
++
++	return ops->get_device_id(fa);
++}
++
++int flash_area_get_sector(const struct flash_area *fa, off_t off,
++			  struct flash_sector *sector)
++{
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if ((fa == NULL) || (sector == NULL)) {
++		return -EINVAL;
++	}
++
++	if ((off < 0) || ((size_t)off >= fa->fa_size)) {
++		return -ERANGE;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->get_sector(fa, off, sector);
++}
++
++int flash_area_get_sectors(int fa_id, uint32_t *count,
++			   struct flash_sector *sectors)
++{
++	const struct flash_area *fa;
++	const struct syna_flash_ops *ops;
++	int rc;
++
++	if (count == NULL) {
++		return -EINVAL;
++	}
++
++	if ((sectors == NULL) && (*count != 0U)) {
++		return -EINVAL;
++	}
++
++	fa = syna_lookup_flash_area(fa_id);
++	if (fa == NULL) {
++		return -ENOENT;
++	}
++
++	rc = syna_get_flash_ops(&ops);
++	if (rc != 0) {
++		return rc;
++	}
++
++	return ops->get_sectors(fa, count, sectors);
++}
++
++int flash_area_to_sectors(int idx, int *cnt, struct flash_area *areas)
++{
++	const struct flash_area *area;
++
++	if ((cnt == NULL) || (areas == NULL)) {
++		return -EINVAL;
++	}
++
++	area = syna_lookup_flash_area(idx);
++	if (area == NULL) {
++		return -ENOENT;
++	}
++
++	if (*cnt < 1) {
++		*cnt = 1;
++		return -ENOMEM;
++	}
++
++	areas[0] = *area;
++	*cnt = 1;
++	return 0;
++}
+\ No newline at end of file
+diff --git a/subsys/storage/flash_map_syna/syna_flash_backend_disk.c b/subsys/storage/flash_map_syna/syna_flash_backend_disk.c
+new file mode 100644
+index 00000000000..eab53c51e08
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/syna_flash_backend_disk.c
+@@ -0,0 +1,910 @@
++/*
++ * Copyright 2026, Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <errno.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++#include <zephyr/device.h>
++#include <zephyr/devicetree.h>
++#include <zephyr/drivers/flash.h>
++#include <zephyr/kernel.h>
++#include <zephyr/logging/log.h>
++#include <zephyr/storage/disk_access.h>
++#include <zephyr/storage/flash_map.h>
++#include <zephyr/sys/math_extras.h>
++#include <zephyr/sys/util.h>
++
++#include <syna_flash_backend_disk.h>
++LOG_MODULE_REGISTER(flash_map_disk, LOG_LEVEL_INF);
++
++#define SYNA_FLASH_DEVICE_ID_DISK 2U
++
++#if defined(CONFIG_DISK_ACCESS) && DT_HAS_COMPAT_STATUS_OKAY(zephyr_ftl_dhara)
++#define ZEPHYR_FTL_DHARA_NODE DT_COMPAT_GET_ANY_STATUS_OKAY(zephyr_ftl_dhara)
++#define ZEPHYR_FTL_DISK_NAME DT_PROP(ZEPHYR_FTL_DHARA_NODE, disk_name)
++#define ZEPHYR_FTL_DISK_AVAILABLE 1
++#else
++#define ZEPHYR_FTL_DISK_AVAILABLE 0
++#endif
++
++#if !ZEPHYR_FTL_DISK_AVAILABLE
++
++int flash_area_disk_has_driver(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return -ENODEV;
++}
++
++const struct device *flash_area_disk_get_device(const struct flash_area *fa)
++{
++	return (fa != NULL) ? fa->fa_dev : NULL;
++}
++
++int flash_area_disk_read(const struct flash_area *fa, off_t off, void *dst,
++			 size_t len)
++{
++	ARG_UNUSED(fa);
++	ARG_UNUSED(off);
++	ARG_UNUSED(dst);
++	ARG_UNUSED(len);
++	return -ENODEV;
++}
++
++int flash_area_disk_write(const struct flash_area *fa, off_t off, const void *src,
++			  size_t len)
++{
++	ARG_UNUSED(fa);
++	ARG_UNUSED(off);
++	ARG_UNUSED(src);
++	ARG_UNUSED(len);
++	return -ENODEV;
++}
++
++int flash_area_disk_erase(const struct flash_area *fa, off_t off, size_t len)
++{
++	ARG_UNUSED(fa);
++	ARG_UNUSED(off);
++	ARG_UNUSED(len);
++	return -ENODEV;
++}
++
++int flash_area_disk_copy(const struct flash_area *src_fa, off_t src_off,
++			const struct flash_area *dst_fa, off_t dst_off,
++			off_t len, uint8_t *buf, size_t buf_size)
++{
++	ARG_UNUSED(src_fa);
++	ARG_UNUSED(src_off);
++	ARG_UNUSED(dst_fa);
++	ARG_UNUSED(dst_off);
++	ARG_UNUSED(len);
++	ARG_UNUSED(buf);
++	ARG_UNUSED(buf_size);
++	return -ENODEV;
++}
++
++int flash_area_disk_flatten(const struct flash_area *fa, off_t off, size_t len)
++{
++	ARG_UNUSED(fa);
++	ARG_UNUSED(off);
++	ARG_UNUSED(len);
++	return -ENODEV;
++}
++
++uint32_t flash_area_disk_align(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return 1U;
++}
++
++uint8_t flash_area_disk_erased_val(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return 0xFFU;
++}
++
++int flash_area_disk_device_base(uint8_t fd_id, uintptr_t *ret)
++{
++	ARG_UNUSED(fd_id);
++	if (ret == NULL) {
++		return -EINVAL;
++	}
++	*ret = 0U;
++	return -ENODEV;
++}
++
++int flash_area_disk_get_sectors(const struct flash_area *fa, uint32_t *count,
++				 struct flash_sector *sectors)
++{
++	ARG_UNUSED(fa);
++	ARG_UNUSED(count);
++	ARG_UNUSED(sectors);
++	return -ENODEV;
++}
++
++int flash_area_disk_sector_from_off(off_t off, struct flash_sector *sector)
++{
++	ARG_UNUSED(off);
++	ARG_UNUSED(sector);
++	return -ENODEV;
++}
++
++int flash_area_disk_get_sector(const struct flash_area *fa, off_t off,
++				struct flash_sector *sector)
++{
++	ARG_UNUSED(fa);
++	ARG_UNUSED(off);
++	ARG_UNUSED(sector);
++	return -ENODEV;
++}
++
++uint8_t flash_area_disk_get_device_id(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return SYNA_FLASH_DEVICE_ID_DISK;
++}
++
++#else
++
++struct syna_disk_context {
++	bool initialised;
++	const char *disk_name;
++	size_t sector_size;
++	size_t erase_block_sectors;
++	size_t erase_unit;
++	uint64_t capacity;
++	struct k_mutex lock;
++	uint8_t page_buffer[CONFIG_SYNA_FLASH_DISK_BUFFER_SIZE];
++};
++
++static struct syna_disk_context s_disk_ctx;
++
++BUILD_ASSERT(CONFIG_SYNA_FLASH_DISK_BUFFER_SIZE > 0,
++	     "CONFIG_SYNA_FLASH_DISK_BUFFER_SIZE must be greater than zero");
++
++static int flash_map_disk_init(void)
++{
++	k_mutex_init(&s_disk_ctx.lock);
++	s_disk_ctx.initialised = false;
++	s_disk_ctx.disk_name = NULL;
++	s_disk_ctx.sector_size = 0U;
++	s_disk_ctx.erase_block_sectors = 0U;
++	s_disk_ctx.erase_unit = 0U;
++	s_disk_ctx.capacity = 0U;
++
++	return 0;
++}
++
++static const char *disk_get_disk_name(const struct flash_area *fa)
++{
++	if ((fa == NULL) || (fa->fa_dev == NULL) || (fa->fa_dev->name == NULL)) {
++		return NULL;
++	}
++
++#if ZEPHYR_FTL_DISK_AVAILABLE
++	LOG_DBG("mapping flash device %s to disk %s (area offset=0x%lx size=0x%lx)",
++		fa->fa_dev->name, ZEPHYR_FTL_DISK_NAME,
++		(unsigned long)fa->fa_off, (unsigned long)fa->fa_size);
++	return ZEPHYR_FTL_DISK_NAME;
++#else
++	LOG_ERR("no enabled zephyr,ftl-dhara node with CONFIG_DISK_ACCESS");
++	return NULL;
++#endif
++}
++
++
++static int disk_init_once_locked(const char *disk_name)
++{
++	uint32_t sector_size = 0U;
++	uint32_t erase_block_sectors = 0U;
++	uint32_t sector_count = 0U;
++	int status;
++	int rc;
++
++	if (s_disk_ctx.initialised) {
++		return 0;
++	}
++
++	status = disk_access_status(disk_name);
++	if (status < 0) {
++		LOG_ERR("disk_access_status(%s) failed: rc=%d", disk_name, status);
++		return status;
++	}
++
++	if ((status & DISK_STATUS_UNINIT) != 0) {
++		rc = disk_access_ioctl(disk_name, DISK_IOCTL_CTRL_INIT, NULL);
++		if (rc != 0) {
++			LOG_ERR("initializing disk %s failed with error %d", disk_name, rc);
++			return rc;
++		}
++
++		status = disk_access_status(disk_name);
++		if (status < 0) {
++			LOG_ERR("disk_access_status(%s) after initialization failed: rc=%d",
++				disk_name, status);
++			return status;
++		}
++	}
++
++	if (status != DISK_STATUS_OK) {
++		LOG_ERR("disk %s not ready (status=0x%x)", disk_name, (unsigned int)status);
++		return -ENODEV;
++	}
++
++	rc = disk_access_ioctl(disk_name, DISK_IOCTL_GET_SECTOR_SIZE, &sector_size);
++	if (rc != 0) {
++		LOG_ERR("getting sector size for disk %s failed with error %d", disk_name, rc);
++		return rc;
++	}
++
++	rc = disk_access_ioctl(disk_name, DISK_IOCTL_GET_ERASE_BLOCK_SZ, &erase_block_sectors);
++	if (rc != 0) {
++		return rc;
++	}
++
++	if ((sector_size == 0U) || (erase_block_sectors == 0U)) {
++		LOG_ERR("disk %s returned invalid geometry: sector_size=%u erase_block_sectors=%u",
++			disk_name, sector_size, erase_block_sectors);
++		return -EINVAL;
++	}
++
++	if (sector_size > CONFIG_SYNA_FLASH_DISK_BUFFER_SIZE) {
++		LOG_ERR("Disk sector size %u exceeds configured buffer %u",
++			sector_size, CONFIG_SYNA_FLASH_DISK_BUFFER_SIZE);
++		return -ENOTSUP;
++	}
++
++	rc = disk_access_ioctl(disk_name, DISK_IOCTL_GET_SECTOR_COUNT, &sector_count);
++	if ((rc != 0) || (sector_count == 0U)) {
++		LOG_ERR("getting sector count for disk %s failed: rc=%d count=%u",
++			disk_name, rc, sector_count);
++		return (rc != 0) ? rc : -EINVAL;
++	}
++
++	s_disk_ctx.disk_name = disk_name;
++	s_disk_ctx.sector_size = sector_size;
++	s_disk_ctx.erase_block_sectors = erase_block_sectors;
++	s_disk_ctx.erase_unit = (size_t)sector_size * erase_block_sectors;
++	s_disk_ctx.capacity = (uint64_t)sector_count * sector_size;
++	s_disk_ctx.initialised = true;
++
++	LOG_DBG("disk backend ready: disk=%s sector=%u erase_block=%u sectors",
++		disk_name, sector_size, erase_block_sectors);
++	return 0;
++}
++
++static size_t disk_erase_unit(void)
++{
++	return s_disk_ctx.erase_unit;
++}
++
++static int disk_map_range_locked(const struct flash_area *fa, off_t off, size_t len,
++				 uint32_t *sector, size_t *head)
++{
++	uint64_t abs = (uint64_t)fa->fa_off + (uint64_t)off;
++	uint64_t last = abs + ((len != 0U) ? (len - 1U) : 0U);
++
++	if ((last / s_disk_ctx.sector_size) > UINT32_MAX) {
++		return -ERANGE;
++	}
++
++	*sector = (uint32_t)(abs / s_disk_ctx.sector_size);
++	*head = (size_t)(abs % s_disk_ctx.sector_size);
++	return 0;
++}
++
++static int disk_prepare_locked(const struct flash_area *fa)
++{
++	uint64_t area_end;
++	int rc;
++
++	if ((fa == NULL) || (fa->fa_dev == NULL)) {
++		return -EINVAL;
++	}
++
++	if (!s_disk_ctx.initialised) {
++		const char *disk_name = disk_get_disk_name(fa);
++
++	if (disk_name == NULL) {
++		return -EINVAL;
++	}
++
++	rc = disk_init_once_locked(disk_name);
++	if (rc != 0) {
++		return rc;
++		}
++	}
++
++	if ((fa->fa_off % s_disk_ctx.sector_size) != 0U) {
++		LOG_ERR("flash area offset 0x%lx is not sector-aligned (sector_size=%zu)",
++			(unsigned long)fa->fa_off, s_disk_ctx.sector_size);
++		return -EINVAL;
++	}
++
++	if ((fa->fa_size % s_disk_ctx.sector_size) != 0U) {
++		LOG_ERR("flash area size 0x%lx is not sector-aligned (sector_size=%zu)",
++			(unsigned long)fa->fa_size, s_disk_ctx.sector_size);
++		return -EINVAL;
++	}
++
++	if ((fa->fa_size % disk_erase_unit()) != 0U) {
++		LOG_ERR("flash area size 0x%lx is not erase-block aligned (block_size=%zu)",
++			(unsigned long)fa->fa_size, disk_erase_unit());
++		return -EINVAL;
++	}
++
++	if ((fa->fa_off % disk_erase_unit()) != 0U) {
++		LOG_ERR("flash area offset 0x%lx is not erase-block aligned (block_size=%zu)",
++			(unsigned long)fa->fa_off, disk_erase_unit());
++		return -EINVAL;
++	}
++
++	area_end = (uint64_t)fa->fa_off + (uint64_t)fa->fa_size;
++	if ((area_end < (uint64_t)fa->fa_off) || (area_end > s_disk_ctx.capacity)) {
++		LOG_ERR("flash area 0x%llx..0x%llx exceeds disk capacity 0x%llx",
++			(unsigned long long)fa->fa_off, (unsigned long long)area_end,
++			(unsigned long long)s_disk_ctx.capacity);
++		return -ERANGE;
++	}
++
++	return 0;
++}
++
++static int disk_check_abs_range_locked(const struct flash_area *fa, off_t off,
++					 size_t len)
++{
++	if (fa == NULL) {
++		return -EINVAL;
++	}
++
++	if (off < 0) {
++		return -ERANGE;
++	}
++
++	if ((size_t)off > fa->fa_size) {
++		return -ERANGE;
++	}
++
++	if (len > (fa->fa_size - (size_t)off)) {
++		return -ERANGE;
++	}
++
++	return 0;
++}
++
++static int disk_read_sector_locked(uint32_t sector, uint8_t *buf, size_t sector_count)
++{
++	int rc;
++
++	rc = disk_access_read(s_disk_ctx.disk_name, buf, sector, sector_count);
++	if (rc != 0) {
++		LOG_ERR("disk read failed: sector=%u count=%u rc=%d", sector, sector_count, rc);
++		return rc;
++	}
++
++	return 0;
++}
++
++static int disk_write_sector_locked(uint32_t sector, const uint8_t *buf, size_t sector_count)
++{
++	int rc;
++
++	rc = disk_access_write(s_disk_ctx.disk_name, buf, sector, sector_count);
++	if (rc != 0) {
++		LOG_ERR("disk write failed: sector=%u count=%u rc=%d", sector, sector_count, rc);
++		return rc;
++	}
++
++	return 0;
++}
++
++static int disk_erase_sector_locked(uint32_t sector, size_t sector_count)
++{
++	int rc;
++
++	rc = disk_access_erase(s_disk_ctx.disk_name, sector, sector_count,
++			       DISK_ACCESS_ERASE_PHYSICAL);
++	if (rc != 0) {
++		LOG_ERR("disk erase failed: sector=%u count=%u rc=%d", sector, sector_count, rc);
++		return rc;
++	}
++
++	return 0;
++}
++
++
++static int disk_sync_locked(void)
++{
++	int rc;
++
++	rc = disk_access_ioctl(s_disk_ctx.disk_name, DISK_IOCTL_CTRL_SYNC, NULL);
++	if (rc != 0) {
++		LOG_ERR("disk sync failed: rc=%d", rc);
++	}
++
++	return rc;
++}
++
++int flash_area_disk_has_driver(const struct flash_area *fa)
++{
++	int rc;
++
++	k_mutex_lock(&s_disk_ctx.lock, K_FOREVER);
++	rc = disk_prepare_locked(fa);
++	k_mutex_unlock(&s_disk_ctx.lock);
++
++	return rc;
++}
++
++const struct device *flash_area_disk_get_device(const struct flash_area *fa)
++{
++	return (fa != NULL) ? fa->fa_dev : NULL;
++}
++
++int flash_area_disk_read(const struct flash_area *fa, off_t off, void *dst,
++			 size_t len)
++{
++	size_t rem = len;
++	size_t head;
++	uint32_t sector;
++	uint8_t *out = dst;
++	int rc;
++
++	if ((len != 0U) && (dst == NULL)) {
++		return -EINVAL;
++	}
++
++	k_mutex_lock(&s_disk_ctx.lock, K_FOREVER);
++	rc = disk_prepare_locked(fa);
++	if (rc != 0) {
++		goto out;
++	}
++
++	rc = disk_check_abs_range_locked(fa, off, len);
++	if (rc != 0) {
++		goto out;
++	}
++
++	if (len == 0U) {
++		rc = 0;
++		goto out;
++	}
++
++	rc = disk_map_range_locked(fa, off, len, &sector, &head);
++	if (rc != 0) {
++		goto out;
++	}
++
++	LOG_DBG("disk flash-area read mapping: disk=%s abs_off=0x%lx first_sector=%u head=%zu sector_size=%zu",
++		s_disk_ctx.disk_name, (unsigned long)(fa->fa_off + off), sector, head,
++		s_disk_ctx.sector_size);
++
++	if (head != 0U) {
++		size_t copy_len = MIN((size_t)(s_disk_ctx.sector_size - head), rem);
++
++		rc = disk_read_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(out, s_disk_ctx.page_buffer + head, copy_len);
++		out += copy_len;
++		rem -= copy_len;
++		sector++;
++	}
++
++	while (rem >= s_disk_ctx.sector_size) {
++		size_t count = rem / s_disk_ctx.sector_size;
++
++		rc = disk_read_sector_locked(sector, out, count);
++		if (rc != 0) {
++			goto out;
++		}
++
++		out += count * s_disk_ctx.sector_size;
++		rem -= count * s_disk_ctx.sector_size;
++		sector += (uint32_t)count;
++	}
++
++	if (rem != 0U) {
++		rc = disk_read_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(out, s_disk_ctx.page_buffer, rem);
++	}
++
++	rc = 0;
++
++out:
++	k_mutex_unlock(&s_disk_ctx.lock);
++	LOG_DBG("disk flash-area read complete: fa=%p off=0x%lx len=0x%zx rc=%d", fa,
++		(unsigned long)off, len, rc);
++	return rc;
++}
++
++int flash_area_disk_write(const struct flash_area *fa, off_t off, const void *src,
++			  size_t len)
++{
++	size_t rem = len;
++	size_t head;
++	uint32_t sector;
++	const uint8_t *in = src;
++	int rc;
++
++	if ((len != 0U) && (src == NULL)) {
++		return -EINVAL;
++	}
++
++	k_mutex_lock(&s_disk_ctx.lock, K_FOREVER);
++	rc = disk_prepare_locked(fa);
++	if (rc != 0) {
++		goto out;
++	}
++
++	rc = disk_check_abs_range_locked(fa, off, len);
++	if (rc != 0) {
++		goto out;
++	}
++
++	if (len == 0U) {
++		rc = 0;
++		goto out;
++	}
++
++	rc = disk_map_range_locked(fa, off, len, &sector, &head);
++	if (rc != 0) {
++		goto out;
++	}
++
++	if (head != 0U) {
++		size_t copy_len = MIN((size_t)(s_disk_ctx.sector_size - head), rem);
++
++		rc = disk_read_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(s_disk_ctx.page_buffer + head, in, copy_len);
++		rc = disk_write_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		in += copy_len;
++		rem -= copy_len;
++		sector++;
++	}
++
++	while (rem >= s_disk_ctx.sector_size) {
++		size_t count = rem / s_disk_ctx.sector_size;
++
++		rc = disk_write_sector_locked(sector, in, count);
++		if (rc != 0) {
++			goto out;
++		}
++
++		in += count * s_disk_ctx.sector_size;
++		rem -= count * s_disk_ctx.sector_size;
++		sector += (uint32_t)count;
++	}
++
++	if (rem != 0U) {
++		rc = disk_read_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(s_disk_ctx.page_buffer, in, rem);
++		rc = disk_write_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++	}
++
++	rc = disk_sync_locked();
++
++out:
++	k_mutex_unlock(&s_disk_ctx.lock);
++	return rc;
++}
++
++int flash_area_disk_erase(const struct flash_area *fa, off_t off, size_t len)
++{
++	size_t rem = len;
++	size_t head;
++	uint32_t sector;
++	int rc;
++
++	k_mutex_lock(&s_disk_ctx.lock, K_FOREVER);
++	rc = disk_prepare_locked(fa);
++	if (rc != 0) {
++		goto out;
++	}
++
++	rc = disk_check_abs_range_locked(fa, off, len);
++	if (rc != 0) {
++		goto out;
++	}
++
++	if (len == 0U) {
++		rc = 0;
++		goto out;
++	}
++
++	rc = disk_map_range_locked(fa, off, len, &sector, &head);
++	if (rc != 0) {
++		goto out;
++	}
++	if (head != 0U) {
++		size_t fill_len = MIN((size_t)(s_disk_ctx.sector_size - head), rem);
++
++		rc = disk_read_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memset(s_disk_ctx.page_buffer + head, 0xFF, fill_len);
++		rc = disk_write_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		rem -= fill_len;
++		sector++;
++	}
++
++	while (rem >= s_disk_ctx.sector_size) {
++		size_t count = rem / s_disk_ctx.sector_size;
++		size_t erase_count = 0U;
++
++		if ((sector % s_disk_ctx.erase_block_sectors) == 0U) {
++			erase_count = (count / s_disk_ctx.erase_block_sectors) *
++				      s_disk_ctx.erase_block_sectors;
++		}
++
++		if (erase_count != 0U) {
++			rc = disk_erase_sector_locked(sector, erase_count);
++			if (rc != 0) {
++				goto out;
++			}
++
++			rem -= erase_count * s_disk_ctx.sector_size;
++			sector += (uint32_t)erase_count;
++			continue;
++		}
++
++		rc = disk_read_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memset(s_disk_ctx.page_buffer, 0xFF, s_disk_ctx.sector_size);
++		rc = disk_write_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		rem -= s_disk_ctx.sector_size;
++		sector++;
++	}
++
++	if (rem != 0U) {
++		rc = disk_read_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memset(s_disk_ctx.page_buffer, 0xFF, rem);
++		rc = disk_write_sector_locked(sector, s_disk_ctx.page_buffer, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++	}
++
++	rc = disk_sync_locked();
++
++out:
++	k_mutex_unlock(&s_disk_ctx.lock);
++	return rc;
++}
++
++int flash_area_disk_copy(const struct flash_area *src_fa, off_t src_off,
++			const struct flash_area *dst_fa, off_t dst_off,
++			off_t len, uint8_t *buf, size_t buf_size)
++{
++	uint64_t src_abs;
++	uint64_t dst_abs;
++	int rc;
++
++	if ((src_fa == NULL) || (dst_fa == NULL) || (len < 0)) {
++		return -EINVAL;
++	}
++
++	if (len == 0) {
++		return 0;
++	}
++
++	if ((buf == NULL) || (buf_size == 0U)) {
++		return -EINVAL;
++	}
++
++	if ((src_off < 0) || (dst_off < 0)) {
++		return -ERANGE;
++	}
++
++	src_abs = (uint64_t)src_fa->fa_off + (uint64_t)src_off;
++	dst_abs = (uint64_t)dst_fa->fa_off + (uint64_t)dst_off;
++
++	if ((dst_abs > src_abs) && (dst_abs < (src_abs + (uint64_t)len))) {
++		off_t remaining = len;
++
++		while (remaining > 0) {
++			size_t chunk = MIN((size_t)remaining, buf_size);
++			off_t pos = remaining - (off_t)chunk;
++
++			rc = flash_area_disk_read(src_fa, src_off + pos, buf, chunk);
++			if (rc != 0) {
++				return rc;
++			}
++
++			rc = flash_area_disk_write(dst_fa, dst_off + pos, buf, chunk);
++			if (rc != 0) {
++				return rc;
++			}
++
++			remaining = pos;
++		}
++
++		return 0;
++	}
++
++	while (len > 0) {
++		size_t chunk = MIN((size_t)len, buf_size);
++
++		rc = flash_area_disk_read(src_fa, src_off, buf, chunk);
++		if (rc != 0) {
++			return rc;
++		}
++
++		rc = flash_area_disk_write(dst_fa, dst_off, buf, chunk);
++		if (rc != 0) {
++			return rc;
++		}
++
++		src_off += (off_t)chunk;
++		dst_off += (off_t)chunk;
++		len -= (off_t)chunk;
++	}
++
++	return 0;
++}
++
++int flash_area_disk_flatten(const struct flash_area *fa, off_t off, size_t len)
++{
++	return flash_area_disk_erase(fa, off, len);
++}
++
++uint32_t flash_area_disk_align(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return 1U;
++}
++
++uint8_t flash_area_disk_erased_val(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return 0xFFU;
++}
++
++int flash_area_disk_device_base(uint8_t fd_id, uintptr_t *ret)
++{
++	if (ret == NULL) {
++		return -EINVAL;
++	}
++
++	if (fd_id != SYNA_FLASH_DEVICE_ID_DISK) {
++		return -EINVAL;
++	}
++
++	*ret = 0U;
++	return 0;
++}
++
++uint8_t flash_area_disk_get_device_id(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return SYNA_FLASH_DEVICE_ID_DISK;
++}
++
++int flash_area_disk_get_sectors(const struct flash_area *fa, uint32_t *count,
++				 struct flash_sector *sectors)
++{
++	uint32_t total;
++	size_t unit;
++	int rc;
++
++	if ((fa == NULL) || (count == NULL)) {
++		return -EINVAL;
++	}
++
++	k_mutex_lock(&s_disk_ctx.lock, K_FOREVER);
++	rc = disk_prepare_locked(fa);
++	if (rc != 0) {
++		goto out;
++	}
++
++	unit = disk_erase_unit();
++	total = (uint32_t)(fa->fa_size / unit);
++	if ((*count < total) || (sectors == NULL)) {
++		*count = total;
++		rc = -ENOMEM;
++		goto out;
++	}
++
++	for (uint32_t i = 0U; i < total; i++) {
++		sectors[i].fs_off = (off_t)((uint64_t)i * unit);
++		sectors[i].fs_size = unit;
++	}
++
++	*count = total;
++	rc = 0;
++
++out:
++	k_mutex_unlock(&s_disk_ctx.lock);
++	return rc;
++}
++
++int flash_area_disk_sector_from_off(off_t off, struct flash_sector *sector)
++{
++	if (sector == NULL) {
++		return -EINVAL;
++	}
++
++	if ((off < 0) || !s_disk_ctx.initialised || (s_disk_ctx.sector_size == 0U)) {
++		return -ERANGE;
++	}
++
++	sector->fs_off = (off_t)(((uint64_t)off / disk_erase_unit()) *
++				 disk_erase_unit());
++	sector->fs_size = disk_erase_unit();
++	return 0;
++}
++
++int flash_area_disk_get_sector(const struct flash_area *fa, off_t off,
++				struct flash_sector *sector)
++{
++	int rc;
++
++	if ((fa == NULL) || (sector == NULL)) {
++		return -EINVAL;
++	}
++
++	k_mutex_lock(&s_disk_ctx.lock, K_FOREVER);
++	rc = disk_prepare_locked(fa);
++	if (rc != 0) {
++		goto out;
++	}
++
++	rc = disk_check_abs_range_locked(fa, off, 1U);
++	if (rc != 0) {
++		goto out;
++	}
++
++	sector->fs_off = (off_t)(((uint64_t)off / disk_erase_unit()) *
++				 disk_erase_unit());
++	sector->fs_size = disk_erase_unit();
++
++out:
++	k_mutex_unlock(&s_disk_ctx.lock);
++	return rc;
++}
++
++SYS_INIT(flash_map_disk_init, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT);
++
++#endif /* FTL_DISK_AVAILABLE */
+\ No newline at end of file
+diff --git a/subsys/storage/flash_map_syna/syna_flash_backend_disk.h b/subsys/storage/flash_map_syna/syna_flash_backend_disk.h
+new file mode 100644
+index 00000000000..835472b162c
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/syna_flash_backend_disk.h
+@@ -0,0 +1,34 @@
++/*
++ * Copyright 2026, Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef SYNA_FLASH_BACKEND_DISK_H_
++#define SYNA_FLASH_BACKEND_DISK_H_
++
++#include <zephyr/device.h>
++#include <zephyr/storage/flash_map.h>
++
++int flash_area_disk_has_driver(const struct flash_area *fa);
++const struct device *flash_area_disk_get_device(const struct flash_area *fa);
++int flash_area_disk_read(const struct flash_area *fa, off_t off, void *dst,
++			 size_t len);
++int flash_area_disk_write(const struct flash_area *fa, off_t off, const void *src,
++			  size_t len);
++int flash_area_disk_erase(const struct flash_area *fa, off_t off, size_t len);
++int flash_area_disk_copy(const struct flash_area *src_fa, off_t src_off,
++			const struct flash_area *dst_fa, off_t dst_off,
++			off_t len, uint8_t *buf, size_t buf_size);
++int flash_area_disk_flatten(const struct flash_area *fa, off_t off, size_t len);
++uint32_t flash_area_disk_align(const struct flash_area *fa);
++uint8_t flash_area_disk_erased_val(const struct flash_area *fa);
++int flash_area_disk_device_base(uint8_t fd_id, uintptr_t *ret);
++int flash_area_disk_get_sectors(const struct flash_area *fa, uint32_t *count,
++				 struct flash_sector *sectors);
++int flash_area_disk_sector_from_off(off_t off, struct flash_sector *sector);
++int flash_area_disk_get_sector(const struct flash_area *fa, off_t off,
++				struct flash_sector *sector);
++uint8_t flash_area_disk_get_device_id(const struct flash_area *fa);
++
++#endif /* SYNA_FLASH_BACKEND_DISK_H_ */
+\ No newline at end of file
+diff --git a/subsys/storage/flash_map_syna/syna_flash_backend_emmc.c b/subsys/storage/flash_map_syna/syna_flash_backend_emmc.c
+new file mode 100644
+index 00000000000..2f5ccf8de75
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/syna_flash_backend_emmc.c
+@@ -0,0 +1,675 @@
++/*
++ * Copyright 2026, Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ */
++
++#include <errno.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <string.h>
++
++#include <zephyr/cache.h>
++#include <zephyr/device.h>
++#include <zephyr/devicetree.h>
++#include <zephyr/drivers/disk.h>
++#include <zephyr/kernel.h>
++#include <zephyr/logging/log.h>
++#include <zephyr/sd/mmc.h>
++#include <zephyr/sd/sd.h>
++#include <zephyr/storage/flash_map.h>
++#include <zephyr/sys/util.h>
++
++#include <syna_flash_backend_emmc.h>
++
++LOG_MODULE_REGISTER(flash_map_emmc, LOG_LEVEL_INF);
++
++#if DT_NODE_HAS_STATUS(DT_NODELABEL(emmc), okay)
++#define SYNA_FLASH_EMMC_ENABLED 1
++#define MMC_CONTROLLER DEVICE_DT_GET(DT_NODELABEL(emmc))
++#endif
++
++#define SYNA_FLASH_DEVICE_ID_EMMC  1U
++#define EMMC_EXPECTED_SECTOR_SIZE  512U
++#define EMMC_IO_CHUNK_SECTORS      32U
++#define EMMC_IO_CHUNK_BYTES \
++	(EMMC_IO_CHUNK_SECTORS * EMMC_EXPECTED_SECTOR_SIZE)
++
++struct syna_emmc_context {
++	struct sd_card card;
++	bool ready;
++	uint32_t sector_size;
++	uint32_t sector_count;
++	struct k_mutex lock;
++	uint8_t sector_bounce[EMMC_EXPECTED_SECTOR_SIZE]
++		__aligned(MAX(4, CONFIG_SDHC_BUFFER_ALIGNMENT));
++	uint8_t chunk_bounce[EMMC_IO_CHUNK_BYTES]
++		__aligned(MAX(4, CONFIG_SDHC_BUFFER_ALIGNMENT));
++#if defined(CONFIG_SYNA_FLASH_EMMC_WRITE_VERIFY)
++	uint8_t chunk_verify[EMMC_IO_CHUNK_BYTES]
++		__aligned(MAX(4, CONFIG_SDHC_BUFFER_ALIGNMENT));
++#endif
++};
++
++static struct syna_emmc_context s_emmc_ctx;
++
++static int flash_map_emmc_init(void)
++{
++	k_mutex_init(&s_emmc_ctx.lock);
++	s_emmc_ctx.ready = false;
++
++	return 0;
++}
++
++static int emmc_ensure_ready(void)
++{
++#if defined(SYNA_FLASH_EMMC_ENABLED)
++	int rc;
++
++	k_mutex_lock(&s_emmc_ctx.lock, K_FOREVER);
++
++	if (s_emmc_ctx.ready) {
++		rc = 0;
++		goto out;
++	}
++
++	if (!device_is_ready(MMC_CONTROLLER)) {
++		rc = -ENODEV;
++		goto out;
++	}
++
++	rc = sd_init(MMC_CONTROLLER, &s_emmc_ctx.card);
++	if (rc != 0) {
++		LOG_ERR("eMMC sd_init failed: rc=%d", rc);
++		goto out;
++	}
++
++	rc = mmc_ioctl(&s_emmc_ctx.card, DISK_IOCTL_GET_SECTOR_SIZE,
++		       &s_emmc_ctx.sector_size);
++	if (rc != 0) {
++		LOG_ERR("eMMC get sector size failed: rc=%d", rc);
++		goto out;
++	}
++
++	rc = mmc_ioctl(&s_emmc_ctx.card, DISK_IOCTL_GET_SECTOR_COUNT,
++		       &s_emmc_ctx.sector_count);
++	if (rc != 0) {
++		LOG_ERR("eMMC get sector count failed: rc=%d", rc);
++		goto out;
++	}
++
++	if (s_emmc_ctx.sector_size != EMMC_EXPECTED_SECTOR_SIZE) {
++		LOG_ERR("Unsupported eMMC sector size %u, expected %u",
++			s_emmc_ctx.sector_size, EMMC_EXPECTED_SECTOR_SIZE);
++		rc = -ENOTSUP;
++		goto out;
++	}
++
++	s_emmc_ctx.ready = true;
++
++	LOG_DBG("eMMC ready: sectors=%u sector_size=%u",
++		s_emmc_ctx.sector_count, s_emmc_ctx.sector_size);
++
++out:
++	k_mutex_unlock(&s_emmc_ctx.lock);
++	return rc;
++#else
++	return -ENODEV;
++#endif
++}
++
++static int emmc_check_abs_range(const struct flash_area *fa, off_t off,
++			       size_t len, uint64_t *abs)
++{
++	size_t off_sz;
++	uint64_t abs64;
++	uint64_t max_bytes;
++	uint64_t last_lba;
++
++	if ((fa == NULL) || (abs == NULL)) {
++		return -EINVAL;
++	}
++
++	if (off < 0) {
++		return -ERANGE;
++	}
++
++	off_sz = (size_t)off;
++	if (off_sz > fa->fa_size) {
++		return -ERANGE;
++	}
++
++	if (len > (fa->fa_size - off_sz)) {
++		return -ERANGE;
++	}
++
++	abs64 = (uint64_t)fa->fa_off + (uint64_t)off_sz;
++	max_bytes = (uint64_t)s_emmc_ctx.sector_count * s_emmc_ctx.sector_size;
++
++	if ((abs64 > max_bytes) || ((uint64_t)len > (max_bytes - abs64))) {
++		return -ERANGE;
++	}
++
++	if (len != 0U) {
++		last_lba = (abs64 + len - 1U) / s_emmc_ctx.sector_size;
++		if (last_lba > UINT32_MAX) {
++			return -ERANGE;
++		}
++	} else if ((abs64 / s_emmc_ctx.sector_size) > UINT32_MAX) {
++		return -ERANGE;
++	}
++
++	*abs = abs64;
++	return 0;
++}
++
++static int emmc_read_blocks_locked(uint8_t *buf, uint32_t sector,
++				  uint32_t count)
++{
++	size_t bytes;
++	int rc;
++
++	if ((buf == NULL) || (count == 0U)) {
++		return -EINVAL;
++	}
++
++	rc = mmc_read_blocks(&s_emmc_ctx.card, buf, sector, count);
++	if (rc != 0) {
++		return rc;
++	}
++
++	bytes = (size_t)count * s_emmc_ctx.sector_size;
++	(void)sys_cache_data_invd_range(buf, bytes);
++
++	return 0;
++}
++
++static int emmc_write_blocks_locked(const uint8_t *buf, uint32_t sector,
++				   uint32_t count)
++{
++	size_t bytes;
++
++	if ((buf == NULL) || (count == 0U)) {
++		return -EINVAL;
++	}
++
++	bytes = (size_t)count * s_emmc_ctx.sector_size;
++	(void)sys_cache_data_flush_range((void *)buf, bytes);
++
++	return mmc_write_blocks(&s_emmc_ctx.card, buf, sector, count);
++}
++
++#if defined(CONFIG_SYNA_FLASH_EMMC_WRITE_VERIFY)
++static int emmc_verify_blocks_locked(const uint8_t *expected, uint32_t sector,
++				    uint32_t count)
++{
++	size_t bytes = (size_t)count * s_emmc_ctx.sector_size;
++	int rc;
++
++	if (bytes > sizeof(s_emmc_ctx.chunk_verify)) {
++		return -EINVAL;
++	}
++
++	rc = emmc_read_blocks_locked(s_emmc_ctx.chunk_verify, sector, count);
++	if (rc != 0) {
++		return rc;
++	}
++
++	(void)sys_cache_data_invd_range(s_emmc_ctx.chunk_verify, bytes);
++
++	return (memcmp(expected, s_emmc_ctx.chunk_verify, bytes) == 0) ? 0 : -EIO;
++}
++#endif
++
++int flash_area_emmc_has_driver(const struct flash_area *fa)
++{
++	int rc;
++
++	ARG_UNUSED(fa);
++
++	rc = emmc_ensure_ready();
++	return rc;
++}
++
++const struct device *flash_area_emmc_get_device(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++
++#if defined(SYNA_FLASH_EMMC_ENABLED)
++	return MMC_CONTROLLER;
++#else
++	return NULL;
++#endif
++}
++
++int flash_area_emmc_read(const struct flash_area *fa, off_t off, void *dst,
++			 size_t len)
++{
++	uint64_t abs;
++	uint32_t head;
++	uint32_t blk;
++	uint8_t *out = dst;
++	size_t rem = len;
++	int rc;
++
++	rc = emmc_ensure_ready();
++	if (rc != 0) {
++		return rc;
++	}
++
++	rc = emmc_check_abs_range(fa, off, len, &abs);
++	if (rc != 0) {
++		return rc;
++	}
++
++	if (len == 0U) {
++		return 0;
++	}
++
++	if (dst == NULL) {
++		return -EINVAL;
++	}
++
++	head = (uint32_t)(abs % s_emmc_ctx.sector_size);
++	blk = (uint32_t)(abs / s_emmc_ctx.sector_size);
++
++	k_mutex_lock(&s_emmc_ctx.lock, K_FOREVER);
++
++	if (head != 0U) {
++		size_t copy_len = MIN((size_t)(s_emmc_ctx.sector_size - head), rem);
++
++		rc = emmc_read_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(out, s_emmc_ctx.sector_bounce + head, copy_len);
++		out += copy_len;
++		rem -= copy_len;
++		blk++;
++	}
++
++	while (rem >= s_emmc_ctx.sector_size) {
++		uint32_t sectors = MIN((uint32_t)(rem / s_emmc_ctx.sector_size),
++				       EMMC_IO_CHUNK_SECTORS);
++		size_t bytes = (size_t)sectors * s_emmc_ctx.sector_size;
++
++		rc = emmc_read_blocks_locked(s_emmc_ctx.chunk_bounce, blk, sectors);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(out, s_emmc_ctx.chunk_bounce, bytes);
++
++		out += bytes;
++		rem -= bytes;
++		blk += sectors;
++	}
++
++	if (rem != 0U) {
++		rc = emmc_read_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(out, s_emmc_ctx.sector_bounce, rem);
++	}
++
++out:
++	k_mutex_unlock(&s_emmc_ctx.lock);
++	return rc;
++}
++
++int flash_area_emmc_write(const struct flash_area *fa, off_t off,
++			  const void *src, size_t len)
++{
++	uint64_t abs;
++	uint32_t head;
++	uint32_t blk;
++	const uint8_t *in = src;
++	size_t rem = len;
++	int rc;
++
++	rc = emmc_ensure_ready();
++	if (rc != 0) {
++		return rc;
++	}
++
++	rc = emmc_check_abs_range(fa, off, len, &abs);
++	if (rc != 0) {
++		return rc;
++	}
++
++	if (len == 0U) {
++		return 0;
++	}
++
++	if (src == NULL) {
++		return -EINVAL;
++	}
++
++	head = (uint32_t)(abs % s_emmc_ctx.sector_size);
++	blk = (uint32_t)(abs / s_emmc_ctx.sector_size);
++
++	k_mutex_lock(&s_emmc_ctx.lock, K_FOREVER);
++
++	if (head != 0U) {
++		size_t copy_len = MIN((size_t)(s_emmc_ctx.sector_size - head), rem);
++
++		rc = emmc_read_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(s_emmc_ctx.sector_bounce + head, in, copy_len);
++		rc = emmc_write_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++#if defined(CONFIG_SYNA_FLASH_EMMC_WRITE_VERIFY)
++		rc = emmc_verify_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			LOG_ERR("eMMC write verification failed: blk=%u cnt=1", blk);
++			goto out;
++		}
++#endif
++
++		in += copy_len;
++		rem -= copy_len;
++		blk++;
++	}
++
++	while (rem >= s_emmc_ctx.sector_size) {
++		uint32_t sectors = MIN((uint32_t)(rem / s_emmc_ctx.sector_size),
++				       EMMC_IO_CHUNK_SECTORS);
++		size_t bytes = (size_t)sectors * s_emmc_ctx.sector_size;
++
++		memcpy(s_emmc_ctx.chunk_bounce, in, bytes);
++		rc = emmc_write_blocks_locked(s_emmc_ctx.chunk_bounce, blk, sectors);
++		if (rc != 0) {
++			LOG_ERR("write failed: rc=%d blk=%u cnt=%u", rc, blk,
++				sectors);
++			goto out;
++		}
++
++#if defined(CONFIG_SYNA_FLASH_EMMC_WRITE_VERIFY)
++		rc = emmc_verify_blocks_locked(s_emmc_ctx.chunk_bounce, blk, sectors);
++		if (rc != 0) {
++			LOG_ERR("eMMC write verification failed: blk=%u cnt=%u", blk,
++				sectors);
++			goto out;
++		}
++#endif
++
++		in += bytes;
++		rem -= bytes;
++		blk += sectors;
++	}
++
++	if (rem != 0U) {
++		rc = emmc_read_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memcpy(s_emmc_ctx.sector_bounce, in, rem);
++		rc = emmc_write_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++#if defined(CONFIG_SYNA_FLASH_EMMC_WRITE_VERIFY)
++		rc = emmc_verify_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			LOG_ERR("eMMC write verification failed: blk=%u cnt=1", blk);
++			goto out;
++		}
++#endif
++	}
++
++out:
++	k_mutex_unlock(&s_emmc_ctx.lock);
++	return rc;
++}
++
++int flash_area_emmc_erase(const struct flash_area *fa, off_t off, size_t len)
++{
++	uint64_t abs;
++	uint32_t head;
++	uint32_t blk;
++	size_t rem = len;
++	int rc;
++
++	rc = emmc_ensure_ready();
++	if (rc != 0) {
++		return rc;
++	}
++
++	rc = emmc_check_abs_range(fa, off, len, &abs);
++	if (rc != 0) {
++		return rc;
++	}
++
++	if (len == 0U) {
++		return 0;
++	}
++
++	head = (uint32_t)(abs % s_emmc_ctx.sector_size);
++	blk = (uint32_t)(abs / s_emmc_ctx.sector_size);
++
++	k_mutex_lock(&s_emmc_ctx.lock, K_FOREVER);
++
++	if (head != 0U) {
++		size_t fill_len = MIN((size_t)(s_emmc_ctx.sector_size - head), rem);
++
++		rc = emmc_read_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memset(s_emmc_ctx.sector_bounce + head, 0xFF, fill_len);
++		rc = emmc_write_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		rem -= fill_len;
++		blk++;
++	}
++
++	while (rem >= s_emmc_ctx.sector_size) {
++		uint32_t sectors = MIN((uint32_t)(rem / s_emmc_ctx.sector_size),
++				       EMMC_IO_CHUNK_SECTORS);
++		size_t bytes = (size_t)sectors * s_emmc_ctx.sector_size;
++
++		memset(s_emmc_ctx.chunk_bounce, 0xFF, bytes);
++		rc = emmc_write_blocks_locked(s_emmc_ctx.chunk_bounce, blk, sectors);
++		if (rc != 0) {
++			LOG_ERR("erase failed: rc=%d blk=%u cnt=%u", rc, blk,
++				sectors);
++			goto out;
++		}
++
++		blk += sectors;
++		rem -= bytes;
++	}
++
++	if (rem != 0U) {
++		rc = emmc_read_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++		if (rc != 0) {
++			goto out;
++		}
++
++		memset(s_emmc_ctx.sector_bounce, 0xFF, rem);
++		rc = emmc_write_blocks_locked(s_emmc_ctx.sector_bounce, blk, 1U);
++	}
++
++out:
++	k_mutex_unlock(&s_emmc_ctx.lock);
++	return rc;
++}
++
++int flash_area_emmc_copy(const struct flash_area *src_fa, off_t src_off,
++			 const struct flash_area *dst_fa, off_t dst_off,
++			 off_t len, uint8_t *buf, size_t buf_size)
++{
++	if (len < 0) {
++		return -EINVAL;
++	}
++
++	if (len == 0) {
++		return 0;
++	}
++
++	if ((buf == NULL) || (buf_size == 0U)) {
++		return -EINVAL;
++	}
++
++	while (len > 0) {
++		size_t chunk = MIN((size_t)len, buf_size);
++		int rc;
++
++		rc = flash_area_emmc_read(src_fa, src_off, buf, chunk);
++		if (rc != 0) {
++			return rc;
++		}
++
++		rc = flash_area_emmc_write(dst_fa, dst_off, buf, chunk);
++		if (rc != 0) {
++			return rc;
++		}
++
++		src_off += (off_t)chunk;
++		dst_off += (off_t)chunk;
++		len -= (off_t)chunk;
++	}
++
++	return 0;
++}
++
++int flash_area_emmc_flatten(const struct flash_area *fa, off_t off, size_t len)
++{
++	return flash_area_emmc_erase(fa, off, len);
++}
++
++uint32_t flash_area_emmc_align(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++
++	/*
++	 * Logical alignment is one byte because partial writes are implemented
++	 * by read-modify-write. The physical eMMC transfer unit remains 512 bytes.
++	 */
++	return 1U;
++}
++
++uint8_t flash_area_emmc_erased_val(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return 0xFFU;
++}
++
++int flash_area_emmc_device_base(uint8_t fd_id, uintptr_t *ret)
++{
++	if (ret == NULL) {
++		return -EINVAL;
++	}
++
++	if (fd_id != SYNA_FLASH_DEVICE_ID_EMMC) {
++		return -EINVAL;
++	}
++
++	*ret = 0U;
++	return 0;
++}
++
++uint8_t flash_area_emmc_get_device_id(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return SYNA_FLASH_DEVICE_ID_EMMC;
++}
++
++int flash_area_emmc_get_sectors(const struct flash_area *fa, uint32_t *count,
++				struct flash_sector *sectors)
++{
++	uint32_t total;
++	int rc;
++
++	if ((fa == NULL) || (count == NULL)) {
++		return -EINVAL;
++	}
++
++	rc = emmc_ensure_ready();
++	if (rc != 0) {
++		return rc;
++	}
++
++	if ((fa->fa_size % s_emmc_ctx.sector_size) != 0U) {
++		return -EINVAL;
++	}
++
++	total = fa->fa_size / s_emmc_ctx.sector_size;
++	if ((*count < total) || (sectors == NULL)) {
++		*count = total;
++		return -ENOMEM;
++	}
++
++	for (uint32_t i = 0U; i < total; i++) {
++		sectors[i].fs_off = (off_t)((uint64_t)i * s_emmc_ctx.sector_size);
++		sectors[i].fs_size = s_emmc_ctx.sector_size;
++	}
++
++	*count = total;
++	return 0;
++}
++
++int flash_area_emmc_sector_from_off(off_t off, struct flash_sector *sector)
++{
++	int rc;
++
++	if (sector == NULL) {
++		return -EINVAL;
++	}
++
++	if (off < 0) {
++		return -ERANGE;
++	}
++
++	rc = emmc_ensure_ready();
++	if (rc != 0) {
++		return rc;
++	}
++
++	sector->fs_off = (off_t)(((uint64_t)off / s_emmc_ctx.sector_size) *
++				 s_emmc_ctx.sector_size);
++	sector->fs_size = s_emmc_ctx.sector_size;
++	return 0;
++}
++
++int flash_area_emmc_get_sector(const struct flash_area *fa, off_t off,
++			       struct flash_sector *sector)
++{
++	int rc;
++
++	if ((fa == NULL) || (sector == NULL)) {
++		return -EINVAL;
++	}
++
++	if ((off < 0) || ((size_t)off >= fa->fa_size)) {
++		return -ERANGE;
++	}
++
++	rc = emmc_ensure_ready();
++	if (rc != 0) {
++		return rc;
++	}
++
++	sector->fs_off = (off_t)(((uint64_t)off / s_emmc_ctx.sector_size) *
++				 s_emmc_ctx.sector_size);
++	sector->fs_size = s_emmc_ctx.sector_size;
++	return 0;
++}
++
++SYS_INIT(flash_map_emmc_init, POST_KERNEL, CONFIG_KERNEL_INIT_PRIORITY_DEFAULT);
+diff --git a/subsys/storage/flash_map_syna/syna_flash_backend_emmc.h b/subsys/storage/flash_map_syna/syna_flash_backend_emmc.h
+new file mode 100644
+index 00000000000..ac882a65629
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/syna_flash_backend_emmc.h
+@@ -0,0 +1,34 @@
++/*
++ * Copyright 2026, Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef SYNA_FLASH_BACKEND_EMMC_H_
++#define SYNA_FLASH_BACKEND_EMMC_H_
++
++#include <zephyr/device.h>
++#include <zephyr/storage/flash_map.h>
++
++int flash_area_emmc_has_driver(const struct flash_area *fa);
++const struct device *flash_area_emmc_get_device(const struct flash_area *fa);
++int flash_area_emmc_read(const struct flash_area *fa, off_t off, void *dst,
++			 size_t len);
++int flash_area_emmc_write(const struct flash_area *fa, off_t off, const void *src,
++			  size_t len);
++int flash_area_emmc_erase(const struct flash_area *fa, off_t off, size_t len);
++int flash_area_emmc_copy(const struct flash_area *src_fa, off_t src_off,
++			 const struct flash_area *dst_fa, off_t dst_off,
++			 off_t len, uint8_t *buf, size_t buf_size);
++int flash_area_emmc_flatten(const struct flash_area *fa, off_t off, size_t len);
++uint32_t flash_area_emmc_align(const struct flash_area *fa);
++uint8_t flash_area_emmc_erased_val(const struct flash_area *fa);
++int flash_area_emmc_device_base(uint8_t fd_id, uintptr_t *ret);
++int flash_area_emmc_get_sectors(const struct flash_area *fa, uint32_t *count,
++				struct flash_sector *sectors);
++int flash_area_emmc_sector_from_off(off_t off, struct flash_sector *sector);
++int flash_area_emmc_get_sector(const struct flash_area *fa, off_t off,
++			       struct flash_sector *sector);
++uint8_t flash_area_emmc_get_device_id(const struct flash_area *fa);
++
++#endif /* SYNA_FLASH_BACKEND_EMMC_H_ */
+diff --git a/subsys/storage/flash_map_syna/syna_flash_backend_xspi.c b/subsys/storage/flash_map_syna/syna_flash_backend_xspi.c
+new file mode 100644
+index 00000000000..7cf38cbe1f2
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/syna_flash_backend_xspi.c
+@@ -0,0 +1,284 @@
++/*
++ * Copyright 2026, Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <errno.h>
++
++#include <zephyr/device.h>
++#include <zephyr/devicetree.h>
++#include <zephyr/drivers/flash.h>
++#include <zephyr/storage/flash_map.h>
++
++#include <syna_flash_backend_xspi.h>
++
++#if DT_HAS_CHOSEN(zephyr_flash_controller) && \
++	DT_NODE_HAS_STATUS(DT_CHOSEN(zephyr_flash_controller), okay)
++#define SYNA_FLASH_XSPI_ENABLED 1
++#define FLASH_DEVICE_NODE DT_CHOSEN(zephyr_flash_controller)
++static const struct device *const flash_dev = DEVICE_DT_GET(FLASH_DEVICE_NODE);
++#endif
++
++#define FLASH_DEVICE_ID   0U
++#define FLASH_DEVICE_BASE CONFIG_FLASH_BASE_ADDRESS
++
++int flash_area_xspi_has_driver(const struct flash_area *fa)
++{
++	if ((fa == NULL) || (fa->fa_dev == NULL) ||
++	    !device_is_ready(fa->fa_dev)) {
++		return -ENODEV;
++	}
++
++	return 0;
++}
++
++const struct device *flash_area_xspi_get_device(const struct flash_area *fa)
++{
++	return (fa != NULL) ? fa->fa_dev : NULL;
++}
++
++int flash_area_xspi_read(const struct flash_area *fa, off_t off, void *dst,
++			 size_t len)
++{
++	if (len == 0U) {
++		return 0;
++	}
++
++	if (dst == NULL) {
++		return -EINVAL;
++	}
++
++	return flash_read(fa->fa_dev, fa->fa_off + off, dst, len);
++}
++
++int flash_area_xspi_write(const struct flash_area *fa, off_t off,
++			  const void *src, size_t len)
++{
++	if (len == 0U) {
++		return 0;
++	}
++
++	if (src == NULL) {
++		return -EINVAL;
++	}
++
++	return flash_write(fa->fa_dev, fa->fa_off + off, src, len);
++}
++
++int flash_area_xspi_erase(const struct flash_area *fa, off_t off, size_t len)
++{
++	if (len == 0U) {
++		return 0;
++	}
++
++	return flash_erase(fa->fa_dev, fa->fa_off + off, len);
++}
++
++int flash_area_xspi_copy(const struct flash_area *src_fa, off_t src_off,
++			 const struct flash_area *dst_fa, off_t dst_off,
++			 off_t len, uint8_t *buf, size_t buf_size)
++{
++	size_t copy_len;
++
++	if (len < 0) {
++		return -EINVAL;
++	}
++
++	copy_len = (size_t)len;
++
++	if (copy_len == 0U) {
++		return 0;
++	}
++
++	if ((buf == NULL) || (buf_size == 0U)) {
++		return -EINVAL;
++	}
++
++	return flash_copy(src_fa->fa_dev, src_fa->fa_off + src_off,
++			  dst_fa->fa_dev, dst_fa->fa_off + dst_off,
++			  copy_len, buf, buf_size);
++}
++
++int flash_area_xspi_flatten(const struct flash_area *fa, off_t off, size_t len)
++{
++	if (len == 0U) {
++		return 0;
++	}
++
++	return flash_flatten(fa->fa_dev, fa->fa_off + off, len);
++}
++
++uint32_t flash_area_xspi_align(const struct flash_area *fa)
++{
++	if ((fa == NULL) || (fa->fa_dev == NULL)) {
++		return 1U;
++	}
++
++	return flash_get_write_block_size(fa->fa_dev);
++}
++
++uint8_t flash_area_xspi_erased_val(const struct flash_area *fa)
++{
++	const struct flash_parameters *params;
++
++	if ((fa == NULL) || (fa->fa_dev == NULL)) {
++		return 0xFFU;
++	}
++
++	params = flash_get_parameters(fa->fa_dev);
++	return (params != NULL) ? params->erase_value : 0xFFU;
++}
++
++int flash_area_xspi_device_base(uint8_t fd_id, uintptr_t *ret)
++{
++	if (ret == NULL) {
++		return -EINVAL;
++	}
++
++	if (fd_id != FLASH_DEVICE_ID) {
++		return -EINVAL;
++	}
++
++	*ret = FLASH_DEVICE_BASE;
++	return 0;
++}
++
++int flash_area_xspi_sector_from_off(off_t off, struct flash_sector *sector)
++{
++#if defined(SYNA_FLASH_XSPI_ENABLED)
++	struct flash_pages_info page;
++	int rc;
++
++	if (sector == NULL) {
++		return -EINVAL;
++	}
++
++	if (off < 0) {
++		return -ERANGE;
++	}
++
++	if (!device_is_ready(flash_dev)) {
++		return -ENODEV;
++	}
++
++	rc = flash_get_page_info_by_offs(flash_dev, off, &page);
++	if (rc != 0) {
++		return rc;
++	}
++
++	sector->fs_off = page.start_offset;
++	sector->fs_size = page.size;
++	return 0;
++#else
++	ARG_UNUSED(off);
++	ARG_UNUSED(sector);
++	return -ENODEV;
++#endif
++}
++
++uint8_t flash_area_xspi_get_device_id(const struct flash_area *fa)
++{
++	ARG_UNUSED(fa);
++	return FLASH_DEVICE_ID;
++}
++
++int flash_area_xspi_get_sector(const struct flash_area *fa, off_t off,
++			       struct flash_sector *sector)
++{
++	struct flash_pages_info page;
++	int rc;
++
++	if ((fa == NULL) || (sector == NULL) || (fa->fa_dev == NULL)) {
++		return -EINVAL;
++	}
++
++	if ((off < 0) || ((size_t)off >= fa->fa_size)) {
++		return -ERANGE;
++	}
++
++	rc = flash_get_page_info_by_offs(fa->fa_dev, fa->fa_off + off,
++					&page);
++	if (rc != 0) {
++		return rc;
++	}
++
++	if (page.start_offset < fa->fa_off) {
++		return -ERANGE;
++	}
++
++	sector->fs_off = page.start_offset - fa->fa_off;
++	sector->fs_size = page.size;
++	return 0;
++}
++
++static int xspi_count_sectors(const struct flash_area *fa,
++			      uint32_t *required_count)
++{
++	struct flash_sector sector;
++	uint32_t total = 0U;
++	off_t off = 0;
++	int rc;
++
++	if ((fa == NULL) || (required_count == NULL)) {
++		return -EINVAL;
++	}
++
++	while ((size_t)off < fa->fa_size) {
++		rc = flash_area_xspi_get_sector(fa, off, &sector);
++		if (rc != 0) {
++			return rc;
++		}
++
++		if ((sector.fs_size == 0U) ||
++		    (sector.fs_off < 0) ||
++		    ((size_t)sector.fs_off >= fa->fa_size)) {
++			return -EIO;
++		}
++
++		if (((uint64_t)sector.fs_off + sector.fs_size) >
++		    fa->fa_size) {
++			return -EIO;
++		}
++
++		off = sector.fs_off + sector.fs_size;
++		total++;
++	}
++
++	*required_count = total;
++	return 0;
++}
++
++int flash_area_xspi_get_sectors(const struct flash_area *fa, uint32_t *count,
++				struct flash_sector *sectors)
++{
++	uint32_t required;
++	off_t off = 0;
++	int rc;
++
++	if ((fa == NULL) || (count == NULL)) {
++		return -EINVAL;
++	}
++
++	rc = xspi_count_sectors(fa, &required);
++	if (rc != 0) {
++		return rc;
++	}
++
++	if ((*count < required) || (sectors == NULL)) {
++		*count = required;
++		return -ENOMEM;
++	}
++
++	for (uint32_t i = 0U; i < required; i++) {
++		rc = flash_area_xspi_get_sector(fa, off, &sectors[i]);
++		if (rc != 0) {
++			return rc;
++		}
++
++		off = sectors[i].fs_off + sectors[i].fs_size;
++	}
++
++	*count = required;
++	return 0;
++}
+diff --git a/subsys/storage/flash_map_syna/syna_flash_backend_xspi.h b/subsys/storage/flash_map_syna/syna_flash_backend_xspi.h
+new file mode 100644
+index 00000000000..9a170a82c0d
+--- /dev/null
++++ b/subsys/storage/flash_map_syna/syna_flash_backend_xspi.h
+@@ -0,0 +1,34 @@
++/*
++ * Copyright 2026, Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef SYNA_FLASH_BACKEND_XSPI_H_
++#define SYNA_FLASH_BACKEND_XSPI_H_
++
++#include <zephyr/device.h>
++#include <zephyr/storage/flash_map.h>
++
++int flash_area_xspi_has_driver(const struct flash_area *fa);
++const struct device *flash_area_xspi_get_device(const struct flash_area *fa);
++int flash_area_xspi_read(const struct flash_area *fa, off_t off, void *dst,
++			 size_t len);
++int flash_area_xspi_write(const struct flash_area *fa, off_t off, const void *src,
++			  size_t len);
++int flash_area_xspi_erase(const struct flash_area *fa, off_t off, size_t len);
++int flash_area_xspi_copy(const struct flash_area *src_fa, off_t src_off,
++			 const struct flash_area *dst_fa, off_t dst_off,
++			 off_t len, uint8_t *buf, size_t buf_size);
++int flash_area_xspi_flatten(const struct flash_area *fa, off_t off, size_t len);
++uint32_t flash_area_xspi_align(const struct flash_area *fa);
++uint8_t flash_area_xspi_erased_val(const struct flash_area *fa);
++int flash_area_xspi_device_base(uint8_t fd_id, uintptr_t *ret);
++int flash_area_xspi_sector_from_off(off_t off, struct flash_sector *sector);
++uint8_t flash_area_xspi_get_device_id(const struct flash_area *fa);
++int flash_area_xspi_get_sector(const struct flash_area *fa, off_t off,
++			       struct flash_sector *sector);
++int flash_area_xspi_get_sectors(const struct flash_area *fa, uint32_t *count,
++				struct flash_sector *sectors);
++
++#endif /* SYNA_FLASH_BACKEND_XSPI_H_ */
+\ No newline at end of file
+-- 
+2.25.1
+

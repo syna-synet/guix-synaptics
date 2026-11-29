@@ -1,0 +1,58 @@
+From b7ec943726fa77d73ae2945a08447fa4bf3794bb Mon Sep 17 00:00:00 2001
+From: Akhil Nerella <Akhil.Nerella@synaptics.com>
+Date: Tue, 28 Jul 2026 18:41:25 +0000
+Subject: [PATCH] flash_map_syna_mcuboot
+
+---
+ boot/zephyr/Kconfig              | 3 +--
+ boot/zephyr/flash_map_extended.c | 6 +++---
+ 2 files changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/boot/zephyr/Kconfig b/boot/zephyr/Kconfig
+index 5aba6bc1..ff5f2000 100644
+--- a/boot/zephyr/Kconfig
++++ b/boot/zephyr/Kconfig
+@@ -1446,8 +1446,7 @@ config MCUBOOT_DEVICE_SETTINGS
+ 	select MCUBOOT_DEVICE_CPU_CORTEX_M0 if CPU_CORTEX_M0
+ 	# Enable flash page layout if available
+ 	select FLASH_PAGE_LAYOUT if FLASH_HAS_PAGE_LAYOUT
+-	# Enable flash_map module as flash I/O back-end
+-	select FLASH_MAP
++	select FLASH_MAP_SYNA
+ 
+ config MCUBOOT_DEVICE_CPU_CORTEX_M0
+ 	# Hidden selector for Cortex-M0 settings
+diff --git a/boot/zephyr/flash_map_extended.c b/boot/zephyr/flash_map_extended.c
+index fbddd572..a7048ed4 100644
+--- a/boot/zephyr/flash_map_extended.c
++++ b/boot/zephyr/flash_map_extended.c
+@@ -163,7 +163,7 @@ int flash_area_id_from_direct_image(int image_id)
+ }
+ #endif
+ 
+-int flash_area_sector_from_off(off_t off, struct flash_sector *sector)
++__weak int flash_area_sector_from_off(off_t off, struct flash_sector *sector)
+ {
+     int rc;
+     struct flash_pages_info page;
+@@ -179,7 +179,7 @@ int flash_area_sector_from_off(off_t off, struct flash_sector *sector)
+     return rc;
+ }
+ 
+-uint8_t flash_area_get_device_id(const struct flash_area *fa)
++__weak uint8_t flash_area_get_device_id(const struct flash_area *fa)
+ {
+     (void)fa;
+     return FLASH_DEVICE_ID;
+@@ -192,7 +192,7 @@ __weak uint8_t flash_area_erased_val(const struct flash_area *fap)
+     return ERASED_VAL;
+ }
+ 
+-int flash_area_get_sector(const struct flash_area *fap, off_t off,
++__weak int flash_area_get_sector(const struct flash_area *fap, off_t off,
+                           struct flash_sector *fsp)
+ {
+     struct flash_pages_info fpi;
+-- 
+2.25.1
+

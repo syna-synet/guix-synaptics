@@ -1,0 +1,61 @@
+diff --git a/tests/drivers/dma/chan_blen_transfer/src/test_buffers.c b/tests/drivers/dma/chan_blen_transfer/src/test_buffers.c
+index f541070803b..8b9e5e6d48f 100644
+--- a/tests/drivers/dma/chan_blen_transfer/src/test_buffers.c
++++ b/tests/drivers/dma/chan_blen_transfer/src/test_buffers.c
+@@ -10,6 +10,14 @@
+ 
+ #define DMA_DATA_ALIGNMENT DT_INST_PROP_OR(tst_dma0, dma_buf_addr_alignment, 32)
+ 
++#if CONFIG_NOCACHE_MEMORY
++__aligned(DMA_DATA_ALIGNMENT) char tx_data[TEST_BUF_SIZE] __used
++	__attribute__((__section__(".nocache"))) =
++	"It is harder to be kind than to be wise........";
++__aligned(DMA_DATA_ALIGNMENT) char rx_data[TEST_BUF_SIZE + GUARD_BUF_SIZE] __used
++	__attribute__((__section__(".nocache.dma"))) = {0};
++#else
+ __aligned(DMA_DATA_ALIGNMENT) char tx_data[TEST_BUF_SIZE] =
+ 	"It is harder to be kind than to be wise........";
+ __aligned(DMA_DATA_ALIGNMENT) char rx_data[TEST_BUF_SIZE + GUARD_BUF_SIZE] = {0};
++#endif
+diff --git a/tests/drivers/dma/cyclic/src/test_dma_cyclic.c b/tests/drivers/dma/cyclic/src/test_dma_cyclic.c
+index c5b3e619be4..324b04fc964 100644
+--- a/tests/drivers/dma/cyclic/src/test_dma_cyclic.c
++++ b/tests/drivers/dma/cyclic/src/test_dma_cyclic.c
+@@ -25,8 +25,15 @@
+ #define DMA_DATA_ALIGNMENT DT_INST_PROP_OR(tst_dma0, dma_buf_addr_alignment, 32)
+ #define GUARD_BUF_SIZE (16)
+ 
++#if CONFIG_NOCACHE_MEMORY
++static __aligned(DMA_DATA_ALIGNMENT) uint8_t tx_data[CONFIG_DMA_CYCLIC_XFER_SIZE] __used
++	__attribute__((__section__(".nocache")));
++static __aligned(DMA_DATA_ALIGNMENT) uint8_t rx_data[CONFIG_DMA_CYCLIC_XFER_SIZE + GUARD_BUF_SIZE]
++	__used __attribute__((__section__(".nocache.dma")));
++#else
+ static __aligned(DMA_DATA_ALIGNMENT) uint8_t tx_data[CONFIG_DMA_CYCLIC_XFER_SIZE];
+ static __aligned(DMA_DATA_ALIGNMENT) uint8_t rx_data[CONFIG_DMA_CYCLIC_XFER_SIZE + GUARD_BUF_SIZE];
++#endif
+ 
+ K_SEM_DEFINE(xfer_sem, 0, 1);
+ 
+diff --git a/tests/drivers/dma/loop_transfer/src/test_dma_loop.c b/tests/drivers/dma/loop_transfer/src/test_dma_loop.c
+index 3f72a196926..b0b86d70a22 100644
+--- a/tests/drivers/dma/loop_transfer/src/test_dma_loop.c
++++ b/tests/drivers/dma/loop_transfer/src/test_dma_loop.c
+@@ -34,9 +34,17 @@
+ #define TRANSFER_LOOPS (4)
+ #define DMA_DATA_ALIGNMENT DT_INST_PROP_OR(tst_dma0, dma_buf_addr_alignment, 32)
+ 
++#if CONFIG_NOCACHE_MEMORY
++static __aligned(DMA_DATA_ALIGNMENT) uint8_t tx_data[CONFIG_DMA_LOOP_TRANSFER_SIZE] __used
++	__attribute__((__section__(".nocache")));
++static __aligned(DMA_DATA_ALIGNMENT) uint8_t
++	rx_data[TRANSFER_LOOPS][CONFIG_DMA_LOOP_TRANSFER_SIZE] __used
++	__attribute__((__section__(".nocache.dma"))) = { { 0 } };
++#else
+ static __aligned(DMA_DATA_ALIGNMENT) uint8_t tx_data[CONFIG_DMA_LOOP_TRANSFER_SIZE];
+ static __aligned(DMA_DATA_ALIGNMENT) uint8_t
+ 	rx_data[TRANSFER_LOOPS][CONFIG_DMA_LOOP_TRANSFER_SIZE] = { { 0 } };
++#endif
+ 
+ volatile uint32_t transfer_count;
+ volatile uint32_t done;

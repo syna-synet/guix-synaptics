@@ -1,0 +1,215 @@
+diff --git a/include/zephyr/sd/mmc.h b/include/zephyr/sd/mmc.h
+index f2149519de1..ea2cda6c4ff 100644
+--- a/include/zephyr/sd/mmc.h
++++ b/include/zephyr/sd/mmc.h
+@@ -69,6 +69,46 @@ int mmc_read_blocks(struct sd_card *card, uint8_t *rbuf,
+  */
+ int mmc_ioctl(struct sd_card *card, uint8_t cmd, void *buf);
+ 
++/**
++ * @brief Read and decode the EXT_CSD register from an MMC card.
++ *
++ * @param card MMC card
++ * @param card_ext_csd Decoded EXT_CSD fields
++ * @param raw Optional raw EXT_CSD buffer. If non-NULL, must be at least
++	MMC_EXT_CSD_BYTES bytes.
++ * @retval 0 read succeeded
++ * @retval -EBUSY: card is busy with another request
++ * @retval -ETIMEDOUT: card read timed out
++ * @retval -EIO: I/O error
++ */
++int mmc_read_ext_csd(struct sd_card *card, struct mmc_ext_csd *card_ext_csd,
++		     uint8_t *raw);
++
++/**
++ * @brief Switch active eMMC hardware partition
++ *
++ * Sends CMD6 to update EXT_CSD[179] (PARTITION_CONFIG) and switches the
++ * active data partition context for subsequent accesses.
++ * @param card MMC card
++ * @param partition partition number (0=user area, 1=boot partition 1,
++ *	2=boot partition 2)
++ * @retval 0 partition switch succeeded
++ * @retval -EINVAL invalid partition number
++ * @retval -ETIMEDOUT card switch timed out
++ * @retval -EIO switch I/O error
++ */
++int mmc_switch_partition(struct sd_card *card, uint8_t partition);
++
++/**
++ * @brief Set eMMC PARTITION_CONFIG via EXT_CSD[179].
++ *
++ * @param card SD card structure
++ * @param partition_config Raw EXT_CSD[179] PARTITION_CONFIG byte
++ * @param boot_bus_config Raw EXT_CSD[177] BOOT_BUS_CONFIG byte
++ * @return 0 on success, negative errno on failure
++ */
++int mmc_boot_partition(struct sd_card *card, uint8_t partition_config, uint8_t boot_bus_config);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/subsys/sd/mmc.c b/subsys/sd/mmc.c
+index 0ae2fd9e377..ef5a7078a62 100644
+--- a/subsys/sd/mmc.c
++++ b/subsys/sd/mmc.c
+@@ -11,6 +11,8 @@
+ #include <zephyr/sd/sd.h>
+ #include <zephyr/sd/sd_spec.h>
+ 
++#include <string.h>
++
+ #include "sd_ops.h"
+ #include "sd_utils.h"
+ 
+@@ -49,6 +51,18 @@
+ #define MMC_SWITCH_CACHE_ON_ARG                                                                    \
+ 	(0xFC000000 & (0U << 26)) + (0x03000000 & (0b11 << 24)) + (0x00FF0000 & (33U << 16)) +     \
+ 		(0x0000FF00 & (1U << 8)) + (0x000000F7 & (0U << 3)) + (0x00000000 & (3U << 0))
++#define MMC_SWITCH_PARTITION_ARG(partition)                                                       \
++	(0xFC000000 & (0U << 26)) + (0x03000000 & (0b11 << 24)) + (0x00FF0000 & (179U << 16)) +    \
++		(0x0000FF00 & ((partition) << 8)) + (0x000000F7 & (0U << 3)) + (0x00000000 & (3U << 0))
++#define MMC_BOOT_PARTITION_ARG(partition_number, ack)                                              \
++	(0xFC000000 & (0U << 26)) + (0x03000000 & (0b11 << 24)) + (0x00FF0000 & (179U << 16)) +    \
++		(0x0000FF00 & (((((ack) & 0x1U) << 6) | (((partition_number) & 0x7U) << 3) |      \
++		(0U & 0x7U)) << 8))
++
++#define MMC_BOOT_BUS_CONDITIONS_ARG(boot_mode, reset_boot_bus, boot_bus_width)                  \
++    (0xFC000000u & (0U << 26)) + (0x03000000u & (0b11U << 24)) + (0x00FF0000u & (177U << 16)) + \
++    (0x0000FF00u & ((((boot_mode) & 0x3U) << 3) | (((reset_boot_bus) & 0x1U) << 2) |         \
++        ((boot_bus_width) & 0x3U)) << 8) + (0x000000F7u & (0U << 3)) + (0x00000000u & (3U << 0))
+ 
+ LOG_MODULE_DECLARE(sd, CONFIG_SD_LOG_LEVEL);
+ 
+@@ -80,7 +94,7 @@ static int mmc_read_csd(struct sd_card *card, struct sd_csd *card_csd);
+ static inline void mmc_decode_csd(struct sd_csd *csd, uint32_t *raw_csd);
+ 
+ /* Sends CMD8 */
+-static int mmc_read_ext_csd(struct sd_card *card, struct mmc_ext_csd *card_ext_csd);
++int mmc_read_ext_csd(struct sd_card *card, struct mmc_ext_csd *card_ext_csd, uint8_t *raw);
+ static inline void mmc_decode_ext_csd(struct mmc_ext_csd *ext_csd, uint8_t *raw);
+ 
+ /* Sets SDHC max frequency in legacy timing */
+@@ -173,7 +187,7 @@ int mmc_card_init(struct sd_card *card)
+ 	}
+ 
+ 	/* CMD8 */
+-	ret = mmc_read_ext_csd(card, &card_ext_csd);
++	ret = mmc_read_ext_csd(card, &card_ext_csd, card->card_buffer);
+ 	if (ret) {
+ 		return ret;
+ 	}
+@@ -562,7 +576,7 @@ static int mmc_set_timing(struct sd_card *card, struct mmc_ext_csd *ext)
+ 	return ret;
+ }
+ 
+-static int mmc_read_ext_csd(struct sd_card *card, struct mmc_ext_csd *card_ext_csd)
++int mmc_read_ext_csd(struct sd_card *card, struct mmc_ext_csd *card_ext_csd, uint8_t *raw)
+ {
+ 	int ret;
+ 	struct sdhc_command cmd = {0};
+@@ -585,6 +599,9 @@ static int mmc_read_ext_csd(struct sd_card *card, struct mmc_ext_csd *card_ext_c
+ 	}
+ 
+ 	mmc_decode_ext_csd(card_ext_csd, card->card_buffer);
++	if (raw != NULL) {
++		memcpy(raw, card->card_buffer, MMC_EXT_CSD_BYTES);
++	}
+ 	card->block_count = card_ext_csd->sec_count;
+ 	card->block_size = SDMMC_DEFAULT_BLOCK_SIZE;
+ 
+@@ -637,3 +654,94 @@ static int mmc_set_cache(struct sd_card *card, struct mmc_ext_csd *card_ext_csd)
+ 	ret = sdmmc_wait_ready(card);
+ 	return ret;
+ }
++
++int mmc_boot_partition(struct sd_card *card, uint8_t partition_config, uint8_t boot_bus_config)
++{
++	struct sdhc_command cmd = {0};
++	struct mmc_ext_csd ext_csd = {0};
++	int ret;
++	uint8_t partition_number = (uint8_t)((partition_config >> 3U) & 0x7U);
++	uint8_t ack = (uint8_t)((partition_config >> 6U) & 0x1U);
++	uint8_t boot_mode = (uint8_t)((boot_bus_config >> 3U) & 0x3U);
++	uint8_t boot_bus_cond_reset = (uint8_t)((boot_bus_config >> 2U) & 0x1U);
++	uint8_t boot_bus_width = (uint8_t)(boot_bus_config & 0x3U);
++
++	/* Read and print EXT_CSD before configuring boot partition */
++	ret = mmc_read_ext_csd(card, &ext_csd, card->card_buffer);
++	if (ret) {
++		LOG_WRN("Failed to read EXT_CSD before boot partition config: %d", ret);
++	}
++
++	/* Issue CMD6 WRITE_BYTE to EXT_CSD[179] (PARTITION_CONFIG):
++	 * bits[6]   = boot ack enable
++	 * bits[5:3] = boot partition enable
++	 * bits[2:0] = partition access (0 = no access)
++	 */
++	cmd.opcode = SD_SWITCH;
++	cmd.arg = MMC_BOOT_PARTITION_ARG(partition_number, ack);
++	cmd.response_type = SD_RSP_TYPE_R1b;
++	cmd.timeout_ms = CONFIG_SD_CMD_TIMEOUT;
++	ret = sdhc_request(card->sdhc, &cmd, NULL);
++	if (ret) {
++		LOG_ERR("Error setting boot partition %d: %d", partition_number, ret);
++		return ret;
++	}
++	ret = sdmmc_wait_ready(card);
++	if (ret) {
++		return ret;
++	}
++
++	/* Program boot bus conditions after PARTITION_CONFIG */
++	cmd.opcode = SD_SWITCH;
++	cmd.arg = MMC_BOOT_BUS_CONDITIONS_ARG(boot_mode,
++						 boot_bus_cond_reset,
++						 boot_bus_width);
++	cmd.response_type = SD_RSP_TYPE_R1b;
++	cmd.timeout_ms = CONFIG_SD_CMD_TIMEOUT;
++	ret = sdhc_request(card->sdhc, &cmd, NULL);
++	if (ret) {
++		LOG_ERR("Error setting %d", ret);
++		return ret;
++	}
++	ret = sdmmc_wait_ready(card);
++	if (ret) {
++		return ret;
++	}
++
++	return ret;
++}
++
++int mmc_switch_partition(struct sd_card *card, uint8_t partition)
++{
++	struct sdhc_command cmd = {0};
++	struct mmc_ext_csd ext_csd = {0};
++	uint8_t curr_part_cfg;
++	uint8_t new_part_cfg;
++	int ret;
++
++	if (partition > 2) {
++		LOG_ERR("Invalid partition number %d (0-2 allowed)", partition);
++		return -EINVAL;
++	}
++
++	ret = mmc_read_ext_csd(card, &ext_csd, card->card_buffer);
++	if (ret) {
++		LOG_ERR("Failed to read EXT_CSD before partition switch: %d", ret);
++		return ret;
++	}
++
++	curr_part_cfg = card->card_buffer[179U];
++	new_part_cfg = (uint8_t)((curr_part_cfg & 0xF8U) | (partition & 0x07U));
++
++	cmd.opcode = SD_SWITCH;
++	cmd.arg = MMC_SWITCH_PARTITION_ARG(new_part_cfg);
++	cmd.response_type = SD_RSP_TYPE_R1b;
++	cmd.timeout_ms = CONFIG_SD_CMD_TIMEOUT;
++	ret = sdhc_request(card->sdhc, &cmd, NULL);
++	if (ret) {
++		LOG_ERR("Error switching partition to %d: %d", partition, ret);
++		return ret;
++	}
++	ret = sdmmc_wait_ready(card);
++	return ret;
++}

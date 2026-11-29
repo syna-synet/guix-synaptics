@@ -1,0 +1,143 @@
+From 8f2c41a9d0e3b5c7f1a6e8294d3c5b7a9e1f2d04 Mon Sep 17 00:00:00 2001
+From: vitoli <vito.li@synaptics.com>
+Date: 三 十一 04 03:26:58 2026 +0800
+Subject: [PATCH] Guard AVDTP session ops callbacks and fix AVRCP disconnect paths
+
+bt_avdtp_l2cap_disconnected() calls session->ops->disconnected(session)
+without a NULL check. When the A2DP session struct has been re-initialized
+(a2dp_get_connection() memsets struct bt_a2dp, clearing session.ops) the
+indirect call jumps through a NULL ops pointer and the CPU faults with a
+USAGE FAULT (INVSTATE, PC=0) on the bt_br_unpair() disconnect path.
+
+Mirror the guarded style already used by avctp_l2cap_disconnected():
+check session->ops and the member callback before both the connected()
+and disconnected() notifications.
+
+Also harden avrcp_disconnected(): during channel teardown the AVDTP
+stream release can queue an AVRCP vendor response (playback-status
+notification) via bt_avrcp_tg_send_vendor_rsp() before the AVCTP channel
+goes down. avrcp_disconnected() did not clear vd_rsp_tx_pending nor
+cancel vd_rsp_tx_work, leaving the delayed work to transmit on a dead
+session. Cancel the work and unref any queued buffers.
+
+Finally fix browsing_avrcp_disconnected(), which had two defects that
+together caused a second USAGE FAULT (PC=0, tail bx to NULL) on the
+bt_br_unpair() path:
+
+1. It guarded avrcp_ct_cb/tg_cb->disconnected but called
+   ->browsing_disconnected, which applications commonly leave NULL.
+   The tail call then branched to address 0 (INVSTATE, PC=0, LR left
+   inside bt_l2cap_br_chan_del). Guard the field that is actually
+   called.
+
+2. The browsing channel is torn down after the main AVCTP channel,
+   whose avrcp_disconnected() already unref'd and NULL'd
+   avrcp->acl_conn. get_avrcp_ct/tg() then ran bt_conn_index(NULL),
+   producing a garbage pool index (observed index 80 ->
+   bt_avrcp_tg_pool + 0x2580). Return early when acl_conn is NULL.
+
+Additionally relax the vendor-dependent command subunit_type check in
+avrcp_vendor_dependent_cmd_handler(): BSA app_avk sends subunit_type
+UNIT (0x00) instead of the spec-mandated PANEL (0x48), which made
+GetElementAttributes fail with REJECTED + INVALID_PARAMETER. Accept
+and warn (LOG_WRN); responses are still built with PANEL.
+
+---
+diff --git a/subsys/bluetooth/host/classic/avdtp.c b/subsys/bluetooth/host/classic/avdtp.c
+index 557951771e2..1a007522b02 100644
+--- a/subsys/bluetooth/host/classic/avdtp.c
++++ b/subsys/bluetooth/host/classic/avdtp.c
+@@ -1772,7 +1772,9 @@ void bt_avdtp_l2cap_connected(struct bt_l2cap_chan *chan)
+ 	LOG_DBG("chan %p session %p", chan, session);
+ 
+ 	/* notify a2dp connection result */
+-	session->ops->connected(session);
++	if (session->ops != NULL && session->ops->connected != NULL) {
++		session->ops->connected(session);
++	}
+ }
+ 
+ static void avdtp_release_work(struct k_work *work)
+@@ -1846,7 +1848,9 @@ void bt_avdtp_l2cap_disconnected(struct bt_l2cap_chan *chan)
+ 	k_sem_give(&avdtp_sem_lock);
+ 
+ 	/* notify a2dp disconnect */
+-	session->ops->disconnected(session);
++	if (session->ops != NULL && session->ops->disconnected != NULL) {
++		session->ops->disconnected(session);
++	}
+ 
+ 	k_work_submit(&session->_release_work);
+ }
+diff --git a/subsys/bluetooth/host/classic/avrcp.c b/subsys/bluetooth/host/classic/avrcp.c
+index 6e26659a391..12b25b826ad 100644
+--- a/subsys/bluetooth/host/classic/avrcp.c
++++ b/subsys/bluetooth/host/classic/avrcp.c
+@@ -515,6 +515,8 @@ static void avrcp_disconnected(struct bt_avctp *session)
+ 	struct bt_avrcp *avrcp = AVRCP_AVCTP(session);
+ 	struct bt_avrcp_ct *ct = get_avrcp_ct(avrcp);
+ 	struct bt_avrcp_tg *tg = get_avrcp_tg(avrcp);
++	sys_snode_t *node;
++	struct net_buf *buf;
+ 
+ 	if ((avrcp_ct_cb != NULL) && (avrcp_ct_cb->disconnected != NULL)) {
+ 		avrcp_ct_cb->disconnected(ct);
+@@ -527,6 +529,17 @@ static void avrcp_disconnected(struct bt_avctp *session)
+ 	memset(&ct->ct_notify, 0, sizeof(ct->ct_notify));
+ 	memset(&tg->tg_notify, 0, sizeof(tg->tg_notify));
+ 
++	/* Drop any vendor responses queued while the channel was being torn
++	 * down (e.g. playback-status notifications triggered by AVDTP stream
++	 * release) and stop the delayed tx work so it cannot fire on a dead
++	 * AVCTP session.
++	 */
++	(void)k_work_cancel_delayable(&tg->vd_rsp_tx_work);
++	while ((node = sys_slist_get(&tg->vd_rsp_tx_pending)) != NULL) {
++		buf = CONTAINER_OF(node, struct net_buf, node);
++		net_buf_unref(buf);
++	}
++
+ 	if (avrcp->acl_conn != NULL) {
+ 		bt_conn_unref(avrcp->acl_conn);
+ 		avrcp->acl_conn = NULL;
+@@ -2365,9 +2378,15 @@ static void avrcp_vendor_dependent_cmd_handler(struct bt_avrcp *avrcp, uint8_t t
+ 	ctype_or_rsp = BT_AVRCP_HDR_GET_CTYPE_OR_RSP(avrcp_hdr);
+ 	if ((subunit_type != BT_AVRCP_SUBUNIT_TYPE_PANEL) ||
+ 	    (subunit_id != BT_AVRCP_SUBUNIT_ID_ZERO)) {
+-		LOG_ERR("Invalid vendor dependent command");
+-		error_code = BT_AVRCP_STATUS_INVALID_PARAMETER;
+-		goto err_rsp;
++		/* Interop: some controllers (e.g. BSA app_avk) send
++		 * vendor-dependent commands with subunit_type UNIT (0x00)
++		 * instead of the spec-mandated PANEL. Accept UNIT here so
++		 * GetElementAttributes etc. are not rejected with
++		 * INVALID_PARAMETER; the response is still built with PANEL.
++		 */
++		LOG_WRN("Vendor dependent command with subunit_type 0x%02x "
++			"(expected PANEL) - accepting",
++			subunit_type);
+ 	}
+ 
+ 	pdu = net_buf_pull_mem(buf, sizeof(*pdu));
+@@ -2632,10 +2651,19 @@ static void browsing_avrcp_disconnected(struct bt_avctp *session)
+ {
+ 	struct bt_avrcp *avrcp = AVRCP_BROW_AVCTP(session);
+ 
+-	if ((avrcp_ct_cb != NULL) && (avrcp_ct_cb->disconnected != NULL)) {
++	/* The main AVCTP channel may already be gone (avrcp_disconnected()
++	 * unrefs and NULLs avrcp->acl_conn), so bt_conn_index() inside
++	 * get_avrcp_ct/tg() would dereference a NULL conn. Nothing to
++	 * report in that case.
++	 */
++	if (avrcp->acl_conn == NULL) {
++		return;
++	}
++
++	if ((avrcp_ct_cb != NULL) && (avrcp_ct_cb->browsing_disconnected != NULL)) {
+ 		avrcp_ct_cb->browsing_disconnected(get_avrcp_ct(avrcp));
+ 	}
+-	if ((avrcp_tg_cb != NULL) && (avrcp_tg_cb->disconnected != NULL)) {
++	if ((avrcp_tg_cb != NULL) && (avrcp_tg_cb->browsing_disconnected != NULL)) {
+ 		avrcp_tg_cb->browsing_disconnected(get_avrcp_tg(avrcp));
+ 	}
+ }
