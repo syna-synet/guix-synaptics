@@ -27,8 +27,16 @@
 
  (channel
   (name 'guix)
-  (url "https://git.guix.gnu.org/guix.git")
-  (branch "master")
+  (url "file:///home/zacchae/.synaptics/guix/guix-mirror.git")
+  ;; Local bare mirror with full history (hardlink clone of
+  ;; ~/tmp/fritz/guix, which contains the pinned commit AND the
+  ;; v0.16.0 'oldest possible' commit time-machine validates against).
+  ;; The canonical https://git.guix.gnu.org URL fails in this host
+  ;; guix's libgit2 fetch ("SSL error" on the
+  ;; git.guix.gnu.org -> codeberg redirect), and large shallow fetches
+  ;; from codeberg keep disconnecting, so the channel is served from
+  ;; file:// instead.  Refresh: rm + git clone --bare of any full
+  ;; guix checkout that has the pin.
   ;; Last upstream commit the guix-zephyr channel was tested against
   ;; (see its Readme.org).
   (commit "6d5255de95c941d59b27d8d7477eba729ae850c2")
