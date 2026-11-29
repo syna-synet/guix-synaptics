@@ -1,8 +1,10 @@
 # Integration note: using guix-synaptics' source-built TORQ in guix-zephyr
 
-_Status: pending the first successful sandbox build of
-`torq-compiler` (see CURRENT_STATE.md). Everything below is ready to
-apply as soon as the build lands._
+_Status: torq-compiler built + verified E2E from source (see
+CURRENT_STATE.md).  The package was then modularized (2026-11-28):
+the 10 sub-repos are now standalone source-tree packages and the
+channel layout was flattened (repo root is the channel source; the
+time-machine set file is `.guix-channels`, not channels.scm)._
 
 ## What guix-synaptics provides
 
@@ -50,7 +52,10 @@ Differences from the prebuilt wheels that matter:
    ```
 2. **import with a prefix** (both channels export a package named
    `torq-compiler` — yours is the *source-tree* package the firmware
-   build's `add_subdirectory` consumes; keep yours, prefix mine):
+   build's `add_subdirectory` consumes; keep yours, prefix mine.  My
+   channel ALSO exports source packages named `torq-iree` and
+   `torq-flatcc` since the 2026-11-28 modularization — the prefix
+   namespaces those too):
    ```scheme
    #:use-module ((synaptics packages torq) #:prefix synaptics-torq:)
    ```
@@ -105,7 +110,7 @@ same origins.
 
 With both channels in the set:
 ```
-guix time-machine -C channels.scm -- shell torq-compiler -- \
+guix time-machine -C .guix-channels -- shell torq-compiler -- \
     torq-compile --help
 ```
 (or `guix shell` on the consumer machine once the drv is cached).

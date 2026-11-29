@@ -1,10 +1,138 @@
 # CURRENT_STATE — guix-synaptics: TORQ compiler/runtime from source
 
-_Last updated: 2026-11-26 ~23:10. **BUILD SUCCEEDED + VERIFIED END-TO-END.**
-Store paths: out = `x9i7536qfqipyp8ijsai3gilg06r6vjk-torq-compiler-2.3.1`,
-release = `7b5ibpb0smfk3nhwdza8gcmrklh1mm92-torq-compiler-2.3.1-release`
-(python-3.11.14 + numpy-1.26.4 + ml-dtypes-0.5.3 all in store). Read top to
-bottom before continuing._
+_Last updated: 2026-11-28 ~01:40. **AGENTS.md tasks 1–5 implemented;
+verification rebuild of torq-compiler in progress** (relaunched after the
+modularization refactor; prior outputs x9i7536q…/7b5ibpb0… remain valid
+references until the new build lands). Read top to bottom before
+continuing._
+
+## Session 4 (2026-11-28) — tasks 1–5: layout flatten + modularization
+
+### Repo layout (task 1 + 2) — DONE
+
+```
+.guix-channel            no 'directory' field → channel source = repo root
+.guix-channels           channel set (RENAMED from channels.scm — see below)
+synaptics/
+  packages.scm           (synaptics packages) + search-patch + copy-sources
+  packages/torq.scm      (synaptics packages torq) — 11 packages
+  patches/torq-tools-link-order.patch
+synaptics/synaptics/     GONE (nesting removed; source-tree.scm deleted, task 1)
+```
+
+- `gnu/packages.scm` ↔ `(gnu packages)` pattern: `synaptics/packages.scm` ↔
+  `(synaptics packages)`.  Mechanism (pinned guix, verified in source):
+  non-self-build channels use `standard-module-derivation` — the module
+  union is a SYMLINK to `checkout/<directory>` and every .scm beneath it
+  is compiled/loaded; `(synaptics packages)` resolves under that dir.
+- **channels.scm → .guix-channels (non-.scm), for two independent
+  reasons found empirically:**
+  1. The module union compiles+loads EVERY .scm in the channel source;
+     a bare channel-list file fails there (its `channel`/`make-channel-
+     introduction` constructors are unbound in a fresh module), and a
+     module-form file fails in the opposite direction (see 2).
+  2. Modern guix (the host CLI here, 22d65f6) reads -C files with
+     `(load* FILE %safe-channel-bindings #:isolated? #t)` — an isolated
+     module holding ONLY the channel-related identifiers: not even
+     `define-module`.  A module-form channels.scm dies with "define-module:
+     unbound variable" there.  (A module-form file was fully tested and
+     works under the PINNED guix's loader — but the host CLI is what
+     users/agents actually run, so the file is plain-list + non-.scm.
+     Naming follows shepherd's top-level `.guix-channels`, per the user's
+     stated preference.)
+- `search-patch`: %channel-root is now the fileset ROOT, so %patch-path =
+  `<root>/synaptics/patches` (was `<root>/patches` under the nested
+  layout).  Verified via tm repl before the fix ("patch not found").
+
+### Task 3 (validate-runpath?) — DONE: the #f is GONE
+
+The suspicion was right.  `validate-needed-in-runpath` ((guix build
+gremlin)) expands $ORIGIN against the file's dir and keeps the entries
+that pass `store-file-name?` — and with the outputs IN THE STORE, the
+expanded FHS paths (e.g. `<out>/bin/../lib`) do.  Ran it over every ELF
+the phase would check (out/{bin,lib}, incl. the python trees): 50/50
+PASS, 0 bogus entries.  The #f was a session-3 precaution the phase never
+ran behind (that build died in 'install first).  Removed the override;
+builder now carries `validate-runpath? #t`.  Phase order: install →
+patch-shebangs → strip → validate-runpath, so it sees the final tree.
+
+### Task 4 (unpack writability) — DONE: kept, comment corrected
+
+The old comment ("the gnu 'unpack phase would unpack straight into the
+output") was wrong: standard gnu 'unpack copies into $NIX_BUILD_TOP/source
+and makes files writable ("for convenience", guix/build/
+gnu-build-system.scm).  Our replacement kept for two deliberate reasons,
+now documented in the phase: (a) the src/-beside-build/ layout the
+'build/'install phases reference by absolute path; (b) DIRECTORY
+writability (find-files #:directories? #t) — the standard phase makes
+only files writable, but this build deletes/repopulates third_party/… in
+the source tree and stages archives into src/third_party/runtimes-prebuilt.
+
+### Task 5 (modularization) — DONE, verification build pending
+
+- 10 sub-packages, all `define-public`, built with a minimal local
+  `source-tree` build system (out = store copy of the checkout):
+  torq-iree, torq-llvm-project, torq-torch-mlir, torq-stablehlo,
+  torq-flatcc, torq-benchmark, torq-googletest, torq-nanobind,
+  torq-robin-map, torq-libbacktrace.  `guix build torq-nanobind` etc.
+  work (verified: 4 built, outputs = checkout trees, 0444/0555).
+- Origins are byte-identical to the pre-refactor ones (file-name
+  included: "robin-map-2.3.1-0.4ec1bf1-checkout" etc.) → the 10 git
+  checkouts in the store are REUSED, no re-fetch.  Verified: the new
+  torq-compiler builder inlines the same checkout store paths as the
+  old one (zv2i9qnh… torq-iree, rm7iak70… llvm-project, …).
+- torq-compiler 'prepare = `#$(copy-sources %torq-sub-sources)` —
+  `copy-sources` in (synaptics packages) takes (PATH . PACKAGE) pairs
+  and returns a gexp that lowers to a phase: for each pair, rm -rf the
+  dst, cp -a the package's ORIGIN (via 'package-source) into it, make it
+  writable (files+dirs).  LFS-pointer cleanup moved to a separate
+  'remove-prebuilt phase.  FetchContent trees use "../nanobind" etc.
+  (relative to src/ = cwd after 'unpack).
+- **gexp gotchas hit & settled (pinned guix!):**
+  - `,#(...)` is NOT an embedded-gexp splice in this guix — `#(` is a
+    guile-3.0 native opaque object; the outer gexp quoted it unexpanded
+    into the builder.  `#$(expr)` is the splice; the expression is
+    evaluated in the gexp context and a <gexp> result is merged.
+  - The `gexp` MACRO requires a STATIC form; runtime data flows in via a
+    local referenced by a literal `(ungexp pairs)` node — the
+    `with-build-variables` pattern.  A runtime-built `(gexp (list …
+    (list 'ungexp val)))` fails ("no 'ungexp substitution").
+  - Thunk/closure PATHS cannot be carried into the builder (procedures
+    don't serialize); relative "../…" strings used instead.
+  - bag-build must return a DERIVATION (gexp->derivation), not a gexp
+    ("Wrong type to apply: #<gexp>").
+  - **lambda* in guile 3.0.9: `#:rest` also captures the NAMED
+    keywords.**  That's how cmake's bag arguments carry #:source to
+    cmake-build.  A lower that names the keys without #:rest loses them
+    → source #f → `copy-recursively #f` at build time.
+  - `package-origin` doesn't exist in pinned guix — it's
+    `package-source`.
+  - The `build-system` record has only name/description/lower (no
+    actions/build fields) in pinned guix.
+- Naming: sub-packages are torq-* to namespace them; guix-zephyr has its
+  own torq-iree/torq-flatcc source-tree packages — consumers import
+  (synaptics packages torq) with #:prefix (already the documented
+  idiom), so no clash in practice.
+
+### Verification status
+
+- `tm.sh describe` ✓ (channel instances build at the flattened layout).
+- `tm.sh build -n torq-compiler` ✓ (single drv; 10 checkouts as inputs;
+  builder prepare phase inspected: pair list with store paths, correct
+  order, `validate-runpath? #t`).
+- `tm.sh build torq-{nanobind,robin-map,libbacktrace,flatcc}` ✓.
+- **Full `tm.sh build torq-compiler` relaunched** — after it lands:
+  diff out/ + release/ file lists and key hashes against
+  x9i7536q…/7b5ibpb0… (should be content-identical: same sources,
+  same recipe; the prepare phase copies the same checkouts).
+
+### Gotcha: stale same-name outputs from the fork era
+
+`guix build torq-robin-map` once silently "succeeded" by hitting an OLD
+store output (9h8g8v…-torq-nanobind-2.9.0, p7b9h1l0…-torq-robin-map…)
+left by a Nov-25 fork experiment with copy-build-system packages of the
+same names.  Check drv identity, not just success, when building
+sub-packages.
 
 ## ✅ torq-foss STATUS: DONE (2026-11-26)
 
@@ -364,22 +492,28 @@ Planned packaging (after torq-foss succeeds):
 ## Repo state (guix-synaptics)
 
 ```
-.guix-channel            file:// metadata; (directory "synaptics")
-channels.scm             time-machine set: guix @ 6d5255de9 + this repo
-synaptics/               = the channel source
-  synaptics/packages.scm         module + search-patch helpers
-  synaptics/build-system/source-tree.scm  (still present; unused now)
-  synaptics/packages/torq.scm    THE package file (25 top-level forms —
-                                 countforms now says 25, not 24)
+.guix-channel            file:// metadata; NO 'directory' → source = repo root
+.guix-channels           time-machine set: guix @ 6d5255de9 + this repo
+                         (plain channel list; non-.scm so the module union
+                          doesn't compile it — see Session 4)
+synaptics/               (synaptics …) module dir, like gnu/ in main guix
+  packages.scm           module + search-patch + copy-sources helpers
+  packages/torq.scm      THE package file (source-tree build system +
+                         10 sub-repo packages + torq-compiler)
   patches/torq-tools-link-order.patch
-scripts/tm.sh            time-machine wrapper (clears checkout cache)
+scripts/tm.sh            time-machine wrapper (clears checkout cache;
+                         runs -C .guix-channels)
 scripts/rebuild-scratch.sh, scripts/scratch/{configure,build,install}.sh
                          + store-rpath.txt + reference wheels
 ```
 
 ## torq.scm — what's in it
 
-- 11 sub-repo origins with nar hashes (values in the file).
+- A local `source-tree` build system (out = store copy of a git
+  checkout) + 10 sub-repo source packages (torq-iree, torq-llvm-project,
+  torq-torch-mlir, torq-stablehlo, torq-flatcc, torq-benchmark,
+  torq-googletest, torq-nanobind, torq-robin-map, torq-libbacktrace)
+  with nar hashes.  `copy-sources %torq-sub-sources` places them.
 - Pinned-guix compat: (guix licenses) [NO (gnu licenses)],
   license:expat for MIT, home-page REQUIRED, hash REQUIRED,
   gcc from (gnu packages gcc), builder-phase imports must be explicit.
@@ -449,7 +583,8 @@ torq-model-configs.
   command-line-arguments).
 - time-machine file:// channel checkout cache goes STALE → tm.sh.
 - The channel build compiles every .scm under the channel source;
-  data files (channels.scm) live outside it.
+  data files (e.g. .guix-channels) must not be .scm, or the union
+  compiles them.
 
 ## Environment facts
 
