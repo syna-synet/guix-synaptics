@@ -14,7 +14,7 @@
 (list
  (channel
   (name 'guix-zephyr)
-  (url "file:///home/zacchae/.synaptics/zephyr/guix-zephyr"))
+  (url "file:///home/zacchae/.synaptics/guix/guix-zephyr"))
 
  (channel
   (name 'guix-synaptics)

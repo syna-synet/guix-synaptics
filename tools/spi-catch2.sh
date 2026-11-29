@@ -3,9 +3,10 @@
 # hostboot (WAIT=0) which boots APBL (or skips upload if APBL already up),
 # bootm52/bootm85, rebinds UART, probes the console, runs the profile.
 set -u
-TOOLS=/home/zacchae/.synaptics/zephyr/guix-zephyr/tools
+WT="$(cd "$(dirname "$0")/.." && pwd)"   # the guix-synaptics 'zephyr' worktree
+TOOLS=$WT/tools
 W=$TOOLS/sr200-guix-dev
-KIT="${1:-/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool}"
+KIT="${1:-$WT/out/kit-guix/hosttool}"
 WAIT_S="${2:-300}"
 TOTAL_S="${3:-900}"
 echo "===== spi-catch2: ${TOTAL_S}s of ping-hammer + apbl attempts (kit: $KIT) ====="

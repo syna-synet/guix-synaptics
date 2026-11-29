@@ -38,7 +38,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-#define TOOLS_DIR "/home/zacchae/.synaptics/zephyr/guix-zephyr/tools"
+#define TOOLS_DIR "/home/zacchae/.synaptics/zephyr/guix-synaptics-zephyr/tools"
 #define PY "/home/zacchae/astra-hosttool/bin/python"
 
 static const char *const EXEC_SCRIPTS[] = {
@@ -73,7 +73,7 @@ static const char *const EXEC_SCRIPTS[] = {
 	/* kill stale root tty relays / orphaned boot-profile scripts */
 	TOOLS_DIR "/kill-stuck.sh",
 	/* my profiler console client (listen / probe / profile drivers) */
-	"/home/zacchae/.synaptics/zephyr/guix-zephyr/apps/npu_profiler/host/profiler_host.py",
+	"/home/zacchae/.synaptics/zephyr/guix-synaptics-zephyr/apps/npu_profiler/host/profiler_host.py",
 	/* host-tool wrapper: cwd's syna_mcu_host_tool.py (venv python) */
 	"/home/zacchae/astra-hosttool/bin/syna-host-tool",
 	/* the sb_C hosttool kit entry point (first-flash reuse) */

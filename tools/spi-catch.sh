@@ -8,9 +8,10 @@
 #
 #   sr200-guix-dev exec tools/spi-catch.sh [KITDIR] [wait_plug_s] [catch_s]
 set -u
-TOOLS=/home/zacchae/.synaptics/zephyr/guix-zephyr/tools
+WT="$(cd "$(dirname "$0")/.." && pwd)"   # the guix-synaptics 'zephyr' worktree
+TOOLS=$WT/tools
 W=$TOOLS/sr200-guix-dev
-KIT="${1:-/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool}"
+KIT="${1:-$WT/out/kit-guix/hosttool}"
 WAIT_PLUG_S="${2:-300}"
 CATCH_S="${3:-90}"
 

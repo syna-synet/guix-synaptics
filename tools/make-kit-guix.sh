@@ -23,7 +23,7 @@ SB_C=$WS/build/npu_profiler_sb_C
 HT_SRC=$WS/synaptics/scripts/host_tools
 
 MY_BIN="${1:?usage: make-kit-guix.sh <my-zephyr.bin> [out-kit-dir]}"
-OUT="${2:-/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-$(date +%Y%m%d-%H%M%S)}"
+OUT="${2:-$(cd "$(dirname "$0")/.." && pwd)/out/kit-$(date +%Y%m%d-%H%M%S)}"
 case "$OUT" in
   /*) ;;
   *) OUT="$(pwd)/$OUT" ;;

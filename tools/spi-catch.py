@@ -20,7 +20,9 @@ if _cands:
 
 import usb.core
 
-KIT = sys.argv[1] if len(sys.argv) > 1 else "/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool"
+KIT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                   "out", "kit-guix", "hosttool")
+KIT = sys.argv[1] if len(sys.argv) > 1 else KIT
 WAIT_S = int(sys.argv[2]) if len(sys.argv) > 2 else 60
 CATCH_S = int(sys.argv[3]) if len(sys.argv) > 3 else 600
 

@@ -1,6 +1,6 @@
 #!/run/current-system/profile/bin/bash
 # Instrumented SPI ping: python -u, per-second output sampling.
-cd /home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool
+cd "$(cd "$(dirname "$0")/../out/kit-guix/hosttool" && pwd)"
 rm -f /tmp/spi-test.out
 echo "start $(date +%T)"
 /home/zacchae/astra-hosttool/bin/python -u /home/zacchae/astra-hosttool/bin/syna-host-tool-runner.py --transport spi --op ping > /tmp/spi-test.out 2>&1 &

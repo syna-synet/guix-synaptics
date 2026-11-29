@@ -4,7 +4,7 @@
 # the ROM for ~80 min; the loop retries up to 6 passes (~8 h) so the user
 # can replug the board whenever convenient.
 set -u
-cd /home/zacchae/.synaptics/zephyr/guix-zephyr
+cd "$(dirname "$0")/.."   # the guix-synaptics 'zephyr' worktree
 W=$PWD/tools/sr200-guix-dev
 KIT=$PWD/out/kit-guix-v2/hosttool
 HOST=$PWD/apps/npu_profiler/host/profiler_host.py

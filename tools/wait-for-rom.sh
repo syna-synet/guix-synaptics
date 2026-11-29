@@ -5,10 +5,11 @@
 #
 #   sr200-guix-dev exec tools/wait-for-rom.sh [KITDIR] [PORT] [BAUD] [TRIES]
 set -u
-W=/home/zacchae/.synaptics/zephyr/guix-zephyr/tools/sr200-guix-dev
-HOSTBOOT=/home/zacchae/.synaptics/zephyr/guix-zephyr/tools/hostboot-guix.sh
+WT="$(cd "$(dirname "$0")/.." && pwd)"   # the guix-synaptics 'zephyr' worktree
+W=$WT/tools/sr200-guix-dev
+HOSTBOOT=$WT/tools/hostboot-guix.sh
 HT=/home/zacchae/astra-hosttool/bin/syna-host-tool
-KIT="${1:-/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool}"
+KIT="${1:-$WT/out/kit-guix/hosttool}"
 PORT="${2:-3}"
 BAUD="${3:-230400}"
 TRIES="${4:-300}"

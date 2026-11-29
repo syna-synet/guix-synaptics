@@ -29,7 +29,8 @@
 #    probe 921600 as fallback
 set -u
 
-LOGDIR=/home/zacchae/.synaptics/zephyr/guix-zephyr/logs
+WT="$(cd "$(dirname "$0")/.." && pwd)"   # the guix-synaptics 'zephyr' worktree
+LOGDIR=$WT/logs
 mkdir -p "$LOGDIR"
 
 KITDIR="${1:-/home/zacchae/.synaptics/zephyr/ws/build/npu_profiler_sb_C/out/apbl/hosttool}"
@@ -53,7 +54,7 @@ rm -f "$STOPFILE"
 trap 'pkill -9 -P $$ 2>/dev/null; kill -9 $(pgrep -P $$) 2>/dev/null' EXIT INT TERM
 
 HT=/home/zacchae/astra-hosttool/bin/syna-host-tool
-TOOLS=/home/zacchae/.synaptics/zephyr/guix-zephyr/tools
+TOOLS=$WT/tools
 WRAPPER=$TOOLS/sr200-guix-dev
 TTY="/dev/ttyUSB$PORT"
 TS=$(date +%Y%m%d-%H%M%S)

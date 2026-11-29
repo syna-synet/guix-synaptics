@@ -10,10 +10,11 @@
 #
 #   sr200-guix-dev exec tools/boot-profile.sh [KITDIR]
 set -u
-TOOLS=/home/zacchae/.synaptics/zephyr/guix-zephyr/tools
+WT="$(cd "$(dirname "$0")/.." && pwd)"   # the guix-synaptics 'zephyr' worktree
+TOOLS=$WT/tools
 W=$TOOLS/sr200-guix-dev
 HT=/home/zacchae/astra-hosttool/bin/syna-host-tool
-KIT="${1:-/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool}"
+KIT="${1:-$WT/out/kit-guix/hosttool}"
 CAP=/tmp/full-run.log
 CMDS=/tmp/prof-cmds.fifo
 CAP_SECS="${CAP_SECS:-360}"

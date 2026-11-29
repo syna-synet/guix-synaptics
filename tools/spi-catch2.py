@@ -19,7 +19,9 @@ if _cands:
 import struct
 import usb.core
 
-KIT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else "/home/zacchae/.synaptics/zephyr/guix-zephyr/out/kit-guix/hosttool"
+KIT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "out", "kit-guix", "hosttool")
 WAIT_S = int(sys.argv[2]) if len(sys.argv) > 2 else 60
 TOTAL_S = int(sys.argv[3]) if len(sys.argv) > 3 else 900
 HT = "/home/zacchae/astra-hosttool/bin/syna-host-tool"
