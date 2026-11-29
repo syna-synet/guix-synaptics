@@ -64,7 +64,7 @@
 (define (copy-sources alist)
   "Return a gexp that, when used as a gexp input in a #:phases body
 (#$(copy-sources ...)), renders to the build PHASE that copies the
-sources of the packages in ALIST.  ALIST is a list of (PATH . SOURCE)
+sources of the packages in ALIST.  ALIST is a list of (PATH SOURCE)
 pairs, processed in order, in which SOURCE is a package (its origin is
 extracted via 'package-source) or a bare origin; for each pair the
 phase replaces PATH with a writable copy of the source tree, so a
@@ -74,11 +74,14 @@ phases running after 'unpack) or absolute.  Each copy is made writable
 (files and directories) because the store trees are read-only and the
 build writes into them.  Note: the gexp body below is UNQUOTED — the
 gexp macro adds its own quote — and its (ungexp pairs) escape carries
-the (PATH . ORIGIN) pairs, which the gexp machinery lowers to
-(PATH . CHECKOUT-STORE-PATH) at lower time." 
+the source pairs, which the gexp machinery lowers to (PATH
+CHECKOUT-STORE-PATH) lists at lower time.  The pairs must be PROPER
+2-element lists, not dotted pairs: gexp's 'reference->sexp recurses
+into proper lists but treats dotted pairs as self-quoting, leaving
+the origins un-lowered (raw #<origin> in the builder script)."
   (let ((pairs
          (map (lambda (entry)
-                (cons (car entry)
+                (list (car entry)
                       (if (package? (cdr entry))
                           (package-source (cdr entry))
                           (cdr entry))))
@@ -88,7 +91,7 @@ the (PATH . ORIGIN) pairs, which the gexp machinery lowers to
             (for-each
              (lambda (pair)
                (let* ((dst (car pair))
-                      (src (cdr pair)))
+                      (src (cadr pair)))
                  (when (file-exists? dst)
                    (delete-file-recursively dst))
                  (mkdir-p (dirname dst))
