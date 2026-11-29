@@ -112,7 +112,7 @@ output; INPUTS are the bag's input derivations (including source)."
         (use-modules (guix build utils))
         #$(with-build-variables '() outputs
             #~(copy-recursively #+source
-                                (assoc-ref %outputs "out")))))))
+                                (assoc-ref %outputs "out"))))))
 
 (define source-tree-build-system
   (build-system
