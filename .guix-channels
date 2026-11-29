@@ -22,18 +22,22 @@
 
  (channel
   (name 'guix)
-  ;; Local git mirror of the pinned upstream commit: the store nar of
-  ;; the checkout (76jx2plz...-guix-6d5255d, no .git) re-packaged with
-  ;; git init+commit (synthetic root commit 80877e3c...).  Why local:
-  ;; git.guix.gnu.org now 302-redirects to codeberg.org/guix/guix.git
-  ;; (time-machine's git does not follow the redirect: SSL error), and
-  ;; direct codeberg clones die mid-transfer (early EOF) on this host's
-  ;; network.  The introduction is the upstream one; it cannot verify
-  ;; the synthetic commit, so the channel is 'not trusted' (warning
-  ;; only, as with the file:// guix-synaptics channel).
+  ;; Local full-history clone of upstream guix at the pinned commit
+  ;; (~/.synaptics/guix/guix-6d5255de9-src, 1.1G; single-branch master,
+  ;; read-only use).  Why local: git.guix.gnu.org now 302-redirects to
+  ;; codeberg.org/guix/guix.git (time-machine's git does not follow the
+  ;; redirect: SSL error), direct codeberg clones die mid-transfer
+  ;; (early EOF), and the host's network cannot sustain the ~1.4G
+  ;; pack.  A clean one-time file:// clone of this mirror into the
+  ;; checkout cache takes a few minutes; do not kill a run mid-clone
+  ;; (a zombie cache without refs triggers slow re-fetch loops).
+  ;; Pinned to the real upstream commit, so the introduction
+  ;; authenticates and the commit is a true descendant of the
+  ;; introduction's first signed commit (time-machine's
+  ;; validate-guix-channel).
   (url "file:///home/zacchae/.synaptics/guix/guix-6d5255de9-src")
   (branch "master")
-  (commit "80877e3c78513e799b4ee90a9978b6e3b3282870")
+  (commit "6d5255de95c941d59b27d8d7477eba729ae850c2")
   (introduction
    (make-channel-introduction
     "9edb3f66fd807b096b48283debdcddccfea34bad"
