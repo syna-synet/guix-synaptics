@@ -97,7 +97,7 @@ treats dotted pairs as self-quoting, and a bare unquoted list of
             (for-each
              (lambda (pair)
                (let* ((dst (car pair))
-                      (src (cadr pair)))
+                      (src (cdr pair)))
                  (when (file-exists? dst)
                    (delete-file-recursively dst))
                  (mkdir-p (dirname dst))
