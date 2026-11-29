@@ -1,5 +1,5 @@
 ;; Build the SR257 shell-module firmware via the guix-zephyr channel
-;; (non-west) build system.  Usage: guile -s build-sr257.scm [pkg-sym]
+;; (non-west) build system.  Usage: guile -s build-sr257 [pkg-sym]
 (use-modules (guix)
              (guix store)
              (guix derivations)
