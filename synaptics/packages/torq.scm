@@ -6,10 +6,14 @@
 ;;;                   torq-compile, iree-compile, runtime tools, python
 ;;;                   bindings), built from source with its IREE fork.
 ;;;
-;;; The sub-repositories of torq-compiler / iree are fetched as
-;;; *non-recursive* git origins (guix's git-fetch does not recurse into
-;;; submodules) and placed into the build by a 'prepare phase that
-;;; references them as gexp inputs; see the origin definitions below.
+;;; The sub-repositories of torq-compiler / iree are individually
+;;; packageable source trees (guix's git-fetch does not recurse into
+;;; submodules): each is its own package below (torq-iree, ...), built
+;;; with the local source-tree build system ('guix build torq-iree
+;;; yields a store copy of the checkout).  torq-compiler's 'prepare
+;;; phase places them into the build via 'copy-sources, which takes an
+;;; alist of (path . package) pairs and copies each package's origin
+;;; (via 'package-origin) into path.
 ;;;
 ;;; The prebuilt cmodel/simulator binaries (the Git-LFS-tracked
 ;;; third_party/torq-hw/cm/x86_64-*/libtorq_cm.a cmodel archives, the
@@ -42,6 +46,7 @@
   #:use-module (guix gexp)
   #:use-module (guix utils)
   #:use-module (guix git-download)
+  #:use-module (guix build-system)
   #:use-module (guix build-system cmake)
   #:use-module (gnu packages)
   #:use-module (gnu packages base)
@@ -58,7 +63,18 @@
   ;; LAST: its un-prefixed search-patch would otherwise be shadowed by
   ;; (gnu packages)' own search-patch (same error message!).
   #:use-module (synaptics packages)
-  #:export (torq-compiler
+  #:export (source-tree-build-system
+            torq-iree
+            torq-llvm-project
+            torq-torch-mlir
+            torq-stablehlo
+            torq-flatcc
+            torq-benchmark
+            torq-googletest
+            torq-nanobind
+            torq-robin-map
+            torq-libbacktrace
+            torq-compiler
             torq-compiler-source))
 
 ;; Pinned revisions, matching the synaptics west manifest (torq group):
@@ -80,75 +96,267 @@
 (define %robin-map-revision "4ec1bf19c6a96125ea22062f38c2cf5b958e448e")
 (define %libbacktrace-revision "b9e40069c0b47a722286b94eb5231f7f05c08713")
 
-;; --- Non-recursive sub-repo origins ------------------------------------
-;; Guix's git-fetch does not recurse into submodules, so the sub-repos of
-;; torq-compiler/IREE are fetched as standalone origins and placed into
-;; the build tree by the 'prepare phase (referenced as gexp inputs with
-;; #$(...), the same way a build phase can reference any origin).
+;; --- Source-tree build system ------------------------------------------
+;; Packages built with it provide the fetched source tree as their 'out
+;; output (a store copy of the origin checkout).  This is what makes the
+;; sub-repos individually buildable (`guix build torq-iree`) while letting
+;; consumers pull the raw origin via 'package-origin.
 
-(define (torq-origin url name revision hash-str)
-  (origin
-    (method git-fetch)
-    (uri (git-reference (url url) (commit revision)))
-    (file-name (git-file-name name (git-version "2.3.1" "0" revision)))
-    (sha256 (base32 hash-str))))
+(define* (source-tree-build name inputs
+                            #:key outputs (system #f) (target #f)
+                            #:allow-other-keys)
+  (with-imported-modules '((guix build utils))
+    #~(begin
+        (use-modules (guix build utils))
+        (copy-recursively
+         (assoc-ref %build-inputs "source")
+         (assoc-ref %outputs "out")))))
 
-(define torq-iree-src
-  (torq-origin "https://github.com/synaptics-torq/iree" "torq-iree"
-               %torq-iree-revision
-               "1h180xfndgxwbz17hb0l5lhgmxh7mrjg6iwgwvw5dl5xhv5nq9yn"))
+(define source-tree-build-system
+  (build-system
+    (name 'source-tree)
+    (description "Copy a fetched source tree into the 'out' output")
+    (actions '(build))
+    (build source-tree-build)
+    (lower
+     (lambda* (name #:key (source #f) (system #f) (target #f)
+                        #:allow-other-keys)
+       (bag
+        (name name)
+        (system system)
+        (target target)
+        (host-inputs (if source (list (list "source" source)) '()))
+        (build source-tree-build))))))
 
-(define torq-llvm-project-src
-  (torq-origin "https://github.com/iree-org/llvm-project" "torq-llvm-project"
-               %llvm-project-revision
-               "10fj6da0fwcfs1x3fvpnvasj3v0q5is3w3iq52ccmdmrqaff4k62"))
+;; --- Sub-repo source packages -------------------------------------------
+;; Pinned to the same revisions as torq-compiler's west manifest.  Each
+;; origin is identical to the one it replaced (file-name included), so
+;; the git checkouts already in the store are reused, not re-fetched.
 
-(define torq-torch-mlir-src
-  (torq-origin "https://github.com/iree-org/torch-mlir" "torq-torch-mlir"
-               %torch-mlir-revision
-               "15sc47ikqgfnwk7djci7mr9847dpabwng8vmllh5m0alnbryi73z"))
+(define-public torq-iree
+  (package
+    (name "torq-iree")
+    (version (git-version "2.3.1" "0" %torq-iree-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/synaptics-torq/iree")
+            (commit %torq-iree-revision)))
+      (file-name (git-file-name name version))
+      (sha256 (base32 "1h180xfndgxwbz17hb0l5lhgmxh7mrjg6iwgwvw5dl5xhv5nq9yn"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/synaptics-torq/iree")
+    (synopsis "Synaptics IREE fork source tree (TORQ compiler backend)")
+    (description "Source tree of the Synaptics IREE fork, as pinned by
+torq-compiler 2.3.1.  The fork adds the TORQ target dialects and the
+host compiler/runtime integration; torq-compiler builds it together
+with its llvm-project, torch-mlir and stablehlo sub-repos.")
+    (license license:asl2.0)))
 
-(define torq-stablehlo-src
-  (torq-origin "https://github.com/iree-org/stablehlo" "torq-stablehlo"
-               %stablehlo-revision
-               "0lnhiilcr1kkcq9k0dazngn2q6w3yj201ll5gld3331gkq1kv5za"))
+(define-public torq-llvm-project
+  (package
+    (name "torq-llvm-project")
+    (version (git-version "2.3.1" "0" %llvm-project-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/iree-org/llvm-project")
+            (commit %llvm-project-revision)))
+      (file-name (git-file-name name version))
+      (sha256 (base32 "10fj6da0fwcfs1x3fvpnvasj3v0q5is3w3iq52ccmdmrqaff4k62"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/iree-org/llvm-project")
+    (synopsis "LLVM monorepo pin of the Synaptics IREE fork")
+    (description "LLVM 22.0.0git monorepo checkout pinned by the Synaptics
+IREE fork (gitlink in its third_party/).  Provides the bundled
+clang/lld and the freestanding compiler-rt/llvm-libc runtimes that
+torq-compiler embeds.")
+    (license license:asl2.0)))
 
-(define torq-flatcc-src
-  (torq-origin "https://github.com/dvidelabs/flatcc" "torq-flatcc"
-               %flatcc-revision
-               "05lh6d0mz456j6bvphqg95xsy0c4mr0l2w33zr2rn3aqyd77srms"))
+(define-public torq-torch-mlir
+  (package
+    (name "torq-torch-mlir")
+    (version (git-version "2.3.1" "0" %torch-mlir-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/iree-org/torch-mlir")
+            (commit %torch-mlir-revision)))
+      (file-name (git-file-name name version))
+      (sha256 (base32 "15sc47ikqgfnwk7djci7mr9847dpabwng8vmllh5m0alnbryi73z"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/iree-org/torch-mlir")
+    (synopsis "torch-mlir pin of the Synaptics IREE fork")
+    (description "torch-mlir checkout pinned by the Synaptics IREE fork:
+the Torch (aten) dialect lowering used by iree-import-torch.")
+    (license license:asl2.0)))
 
-(define torq-benchmark-src
-  (torq-origin "https://github.com/google/benchmark" "torq-benchmark"
-               %benchmark-revision
-               "1f1hm7cyb5zs8r8395c64yla18ic0wgcmamis7vc2ln0547w3zkp"))
+(define-public torq-stablehlo
+  (package
+    (name "torq-stablehlo")
+    (version (git-version "2.3.1" "0" %stablehlo-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/iree-org/stablehlo")
+            (commit %stablehlo-revision)))
+      (file-name (git-file-name name version))
+      (sha256 (base32 "0lnhiilcr1kkcq9k0dazngn2q6w3yj201ll5gld3331gkq1kv5za"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/iree-org/stablehlo")
+    (synopsis "stablehlo pin of the Synaptics IREE fork")
+    (description "stablehlo (StableHLO MLIR dialect) checkout pinned by the
+Synaptics IREE fork; used for TensorFlow/JAX model imports.")
+    (license license:asl2.0)))
 
-(define torq-googletest-src
-  (torq-origin "https://github.com/google/googletest" "torq-googletest"
-               %googletest-revision
-               "0qc2ap9d8mnw052fm2nmg1m21fh7jjjkjlgyjbigm0ws9vh8aizj"))
+(define-public torq-flatcc
+  (package
+    (name "torq-flatcc")
+    (version (git-version "2.3.1" "0" %flatcc-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/dvidelabs/flatcc")
+            (commit %flatcc-revision)))
+      (file-name (git-file-name name version))
+      (sha256 (base32 "05lh6d0mz456j6bvphqg95xsy0c4mr0l2w33zr2rn3aqyd77srms"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/dvidelabs/flatcc")
+    (synopsis "FlatBuffers compiler pin of the Synaptics IREE fork")
+    (description "flatcc checkout pinned by the Synaptics IREE fork; builds
+iree-flatcc-cli, used to compile .fbs schemas into the runtime.")
+    (license license:bsd-0)))
 
-;; Configure-time FetchContent pins of the IREE fork (no network in the
-;; build sandbox, so they are pre-seeded from these origins).
-(define nanobind-src
-  (origin
-    (method git-fetch)
-    (uri (git-reference (url "https://github.com/wjakob/nanobind")
-                        (commit %nanobind-revision)))
-    (file-name (git-file-name "nanobind"
-                              (string-append "2.9.0-"
-                                             (string-take %nanobind-revision 8))))
-    (sha256 (base32 "0cwzq12jmvki1a2fiqj4gw3xxnx40g9vgak99gn9qbkr7z2h78cq"))))
+(define-public torq-benchmark
+  (package
+    (name "torq-benchmark")
+    (version (git-version "2.3.1" "0" %benchmark-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/google/benchmark")
+            (commit %benchmark-revision)))
+      (file-name (git-file-name name version))
+      (sha256 (base32 "1f1hm7cyb5zs8r8395c64yla18ic0wgcmamis7vc2ln0547w3zkp"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/google/benchmark")
+    (synopsis "Google benchmark pin of the Synaptics IREE fork")
+    (description "google/benchmark checkout pinned by the Synaptics IREE
+fork; used by iree-benchmark-module.")
+    (license license:asl2.0)))
 
-(define robin-map-src
-  (torq-origin "https://github.com/Tessil/robin-map" "robin-map"
-               %robin-map-revision
-               "1h56b58d9jiqk1i47qw4cj9cnz9sij9j7nxg62m3pld2mn532j0y"))
+(define-public torq-googletest
+  (package
+    (name "torq-googletest")
+    (version (git-version "2.3.1" "0" %googletest-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/google/googletest")
+            (commit %googletest-revision)))
+      (file-name (git-file-name name version))
+      (sha256 (base32 "0qc2ap9d8mnw052fm2nmg1m21fh7jjjkjlgyjbigm0ws9vh8aizj"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/google/googletest")
+    (synopsis "googletest pin of the Synaptics IREE fork")
+    (description "google/googletest checkout pinned by the Synaptics IREE
+fork; needed by its test suite (IREE_BUILD_TESTS=OFF in
+torq-compiler, but kept for the torq-proprietary variant).")
+    (license license:bsd-3)))
 
-(define libbacktrace-src
-  (torq-origin "https://github.com/ianlancetaylor/libbacktrace" "libbacktrace"
-               %libbacktrace-revision
-               "1vnir7n6jqaiq10rihf16n6qw9ph0dwkrdyyb1p3wb9n303gfbdy"))
+;; Configure-time FetchContent pins of the IREE fork: pre-seeded from
+;; these origins because there is no network in the build sandbox.
+
+(define-public torq-nanobind
+  (package
+    (name "torq-nanobind")
+    (version (string-append "2.9.0-" (string-take %nanobind-revision 8)))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/wjakob/nanobind")
+            (commit %nanobind-revision)))
+      (file-name (git-file-name "nanobind" version))
+      (sha256 (base32 "0cwzq12jmvki1a2fiqj4gw3xxnx40g9vgak99gn9qbkr7z2h78cq"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/wjakob/nanobind")
+    (synopsis "nanobind 2.9.0, pinned by the Synaptics IREE fork's FetchContent")
+    (description "nanobind checkout at the commit IREE's CMake FetchContent
+would download (no network in the build sandbox).  Its robin_map
+submodule is torq-robin-map; 'copy-sources nests it under ext/ before
+torq-compiler's 'configure runs.")
+    (license license:bsd-3)))
+
+(define-public torq-robin-map
+  (package
+    (name "torq-robin-map")
+    (version (git-version "2.3.1" "0" %robin-map-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/Tessil/robin-map")
+            (commit %robin-map-revision)))
+      (file-name (git-file-name "robin-map" version))
+      (sha256 (base32 "1h56b58d9jiqk1i47qw4cj9cnz9sij9j7nxg62m3pld2mn532j0y"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/Tessil/robin-map")
+    (synopsis "robin-map, nanobind's sole submodule at the IREE pin")
+    (description "Tessil/robin-map checkout at the commit recorded in
+nanobind's .gitmodules at %nanobind-revision; placed under nanobind's
+ext/robin_map by 'copy-sources.")
+    (license license:expat)))
+
+(define-public torq-libbacktrace
+  (package
+    (name "torq-libbacktrace")
+    (version (git-version "2.3.1" "0" %libbacktrace-revision))
+    (source
+     (origin
+      (method git-fetch)
+      (uri (git-reference
+            (url "https://github.com/ianlancetaylor/libbacktrace")
+            (commit %libbacktrace-revision)))
+      (file-name (git-file-name "libbacktrace" version))
+      (sha256 (base32 "1vnir7n6jqaiq10rihf16n6qw9ph0dwkrdyyb1p3wb9n303gfbdy"))))
+    (build-system source-tree-build-system)
+    (home-page "https://github.com/ianlancetaylor/libbacktrace")
+    (synopsis "libbacktrace, pinned by the Synaptics IREE fork's FetchContent")
+    (description "libbacktrace checkout at the commit IREE's CMake
+FetchContent would download (no network in the build sandbox).  IREE's
+CMakeLists runs configure_file in the source directory, so
+torq-compiler builds against a writable copy.")
+    (license license:bsd-3)))
+
+;; Where each sub-repo tree lands in the build, as (PATH . PACKAGE)
+;; pairs for 'copy-sources (processed in order; later entries may nest
+;; inside earlier destinations).  Relative paths are under the source
+;; root (the cwd after 'unpack); the thunked absolute paths live in the
+;; work directory, as IREE's FetchContent pre-seed expects.
+(define %torq-sub-sources
+  (let ((tp "third_party/iree/third_party"))
+    `(("third_party/iree" . ,torq-iree)
+      (,(string-append tp "/llvm-project") . ,torq-llvm-project)
+      (,(string-append tp "/torch-mlir") . ,torq-torch-mlir)
+      (,(string-append tp "/stablehlo") . ,torq-stablehlo)
+      (,(string-append tp "/flatcc") . ,torq-flatcc)
+      (,(string-append tp "/benchmark") . ,torq-benchmark)
+      (,(string-append tp "/googletest") . ,torq-googletest)
+      (,(lambda () (string-append (getenv "NIX_BUILD_TOP") "/nanobind"))
+        . ,torq-nanobind)
+      (,(lambda ()
+          (string-append (getenv "NIX_BUILD_TOP") "/nanobind/ext/robin_map"))
+        . ,torq-robin-map)
+      (,(lambda () (string-append (getenv "NIX_BUILD_TOP") "/libbacktrace"))
+        . ,torq-libbacktrace))))
 
 ;; --- The TORQ compiler/runtime host build ------------------------------
 
@@ -173,12 +381,13 @@
     (arguments
      (list
       #:tests? #f
-      ;; The out output is a self-referential FHS tree (bin/ needs
-      ;; ../lib/libIREECompiler.so, which is not a store path), so the
-      ;; store-strict runpath validation would (correctly) reject it;
-      ;; runtime correctness is handled by the 'install phase's
-      ;; $ORIGIN-based rpath patching instead.
-      #:validate-runpath? #f
+      ;; (No #:validate-runpath? override: the standard 'validate-runpath
+      ;; phase passes on the built outputs.  It searches DT_NEEDED
+      ;; against RUNPATH entries that survive $ORIGIN expansion as
+      ;; /gnu/store paths, and — with the outputs in the store — the
+      ;; $ORIGIN-relative FHS parts expand to exactly such paths
+      ;; (e.g. <out>/bin/../lib), so all 50 ELFs validate.
+      ;; 'validate-needed-in-runpath, (guix build gremlin).)
       #:generator "Ninja"
       #:configure-flags
       #~(list
@@ -213,12 +422,27 @@
       #~(modify-phases %standard-phases
          (replace 'unpack
            (lambda _
-             ;; Unpack the source into a writable sibling of the output
-             ;; directory (the gnu 'unpack phase would unpack straight
-             ;; into the output, bloating it with the 2+ GiB source
-             ;; tree).
-             (let* ((out (assoc-ref %outputs "out"))
-                    (workdir (getenv "NIX_BUILD_TOP")))
+             ;; Copy the source to $NIX_BUILD_TOP/src and make the tree
+             ;; writable — the same two things gnu-build-system's
+             ;; standard 'unpack does (it copies into
+             ;; $NIX_BUILD_TOP/source; "Make the source checkout files
+             ;; writable, for convenience", guix/build/
+             ;; gnu-build-system.scm).  Two deliberate differences:
+             ;;
+             ;; - Layout: 'src' sits next to 'build' under the work
+             ;;   directory ($NIX_BUILD_TOP) rather than beneath it;
+             ;;   the 'build and 'install phases reference
+             ;;   $NIX_BUILD_TOP/src by absolute path.
+             ;;
+             ;; - Writability: the standard phase makes only FILES
+             ;;   writable (find-files "."), but this build deletes
+             ;;   and repopulates directories inside the source tree
+             ;;   ('prepare replaces third_party/..., 'build stages the
+             ;;   freestanding runtime archives into
+             ;;   src/third_party/runtimes-prebuilt), so directories
+             ;;   must be writable as well (find-files
+             ;;   #:directories? #t returns both).
+             (let* ((workdir (getenv "NIX_BUILD_TOP")))
                (chdir workdir)
                (when (file-exists? "src")
                  (delete-file-recursively "src"))
@@ -226,93 +450,33 @@
                                       "/bin/cp")
                        "-a" (assoc-ref %build-inputs "source") "src")
                (chdir "src")
-               ;; cp -a from the read-only store preserves read-only modes;
-               ;; the build writes into this tree, so make it writable
-               ;; (the standard gnu 'unpack does the same).
                (for-each (lambda (f)
                            (false-if-exception (make-file-writable f)))
                          (find-files "." #:directories? #t))
                #t)))
          (add-after 'unpack 'prepare
+           ;; Place the sub-repo source packages (see %torq-sub-sources)
+           ;; into the build tree: the IREE fork under third_party/iree,
+           ;; its own non-recursive sub-repos beneath it, and the
+           ;; FetchContent pins in the work directory.  'copy-sources
+           ;; copies each package's origin — guix git-fetch does not
+           ;; recurse into submodules, so each checkout is an
+           ;; individual source-tree package — and makes it writable
+           ;; (files and directories) for the build to write into.
+           ,#(copy-sources %torq-sub-sources))
+         (add-after 'prepare 'remove-prebuilt
            (lambda _
              (use-modules (guix build utils))
-             (let* ((workdir (getenv "NIX_BUILD_TOP"))
-                    (tp "third_party/iree/third_party")
-                    (cp (string-append (assoc-ref %build-inputs "coreutils")
-                                       "/bin/cp"))
-                    (make-writable
-                     (lambda (dir)
-                       (for-each (lambda (f)
-                                   (false-if-exception
-                                    (make-file-writable f)))
-                                 (find-files dir #:directories? #t)))))
-               ;; The IREE fork, then its non-recursive sub-repos (guix
-               ;; git-fetch does not recurse into submodules; each
-               ;; checkout is a gexp input of this phase).  Store copies
-               ;; are read-only, so each freshly copied tree is made
-               ;; writable before anything is written into it.
-               (when (file-exists? "third_party/iree")
-                 (delete-file-recursively "third_party/iree"))
-               (mkdir-p "third_party")
-               (invoke cp "-a" #$torq-iree-src "third_party/iree")
-               (make-writable "third_party/iree")
-               (for-each
-                (lambda (src dir)
-                  (when (file-exists? dir)
-                    (delete-file-recursively dir))
-                  (invoke cp "-a" src dir))
-                (list #$torq-llvm-project-src
-                      #$torq-torch-mlir-src
-                      #$torq-stablehlo-src
-                      #$torq-flatcc-src
-                      #$torq-benchmark-src
-                      #$torq-googletest-src)
-                (list (string-append tp "/llvm-project")
-                      (string-append tp "/torch-mlir")
-                      (string-append tp "/stablehlo")
-                      (string-append tp "/flatcc")
-                      (string-append tp "/benchmark")
-                      (string-append tp "/googletest")))
-               ;; nanobind + its one submodule (robin-map), assembled
-               ;; here because FetchContent must find a complete tree.
-               (let ((nb (string-append workdir "/nanobind")))
-                 (when (file-exists? nb)
-                   (delete-file-recursively nb))
-                 (invoke cp "-a" #$nanobind-src nb)
-                 (make-writable nb)
-                 ;; The nanobind checkout carries an empty (read-only)
-                 ;; ext/robin_map placeholder for the submodule; replace
-                 ;; it with the actual robin-map checkout.
-                 (when (file-exists? (string-append nb "/ext"))
-                   (delete-file-recursively (string-append nb "/ext")))
-                 (mkdir-p (string-append nb "/ext"))
-                 (invoke cp "-a" #$robin-map-src
-                         (string-append nb "/ext/robin_map"))
-                 (make-writable nb))
-               ;; libbacktrace: IREE's libbacktrace CMakeLists runs
-               ;; configure_file in the source directory, so it needs a
-               ;; writable copy too.
-               (let ((lb (string-append workdir "/libbacktrace")))
-                 (when (file-exists? lb)
-                   (delete-file-recursively lb))
-                 (invoke cp "-a" #$libbacktrace-src lb)
-                 (make-writable lb))
-               ;; Delete the Git-LFS pointer files standing in for the
-               ;; prebuilt cmodel and runtimes archives; the runtimes
-               ;; archives are rebuilt from source in 'build and the
-               ;; cmodel is not used at all (TORQ_ENABLE_SIMULATOR=OFF).
-               (when (file-exists? "third_party/runtimes-prebuilt")
-                 (delete-file-recursively "third_party/runtimes-prebuilt"))
-               (mkdir-p "third_party/runtimes-prebuilt")
-               (for-each delete-file
-                 (find-files "third_party/torq-hw/cm" "libtorq_cm\\.a$"))
-               ;; The sub-repo checkouts come from the read-only store; the
-               ;; build writes into them (e.g. runtimes-prebuilt), so make
-               ;; the whole tree writable.
-               (for-each (lambda (f)
-                           (false-if-exception (make-file-writable f)))
-                         (find-files "." #:directories? #t))
-               #t)))
+             ;; Delete the Git-LFS pointer files standing in for the
+             ;; prebuilt cmodel and runtimes archives; the runtimes
+             ;; archives are rebuilt from source in 'build and the
+             ;; cmodel is not used at all (TORQ_ENABLE_SIMULATOR=OFF).
+             (when (file-exists? "third_party/runtimes-prebuilt")
+               (delete-file-recursively "third_party/runtimes-prebuilt"))
+             (mkdir-p "third_party/runtimes-prebuilt")
+             (for-each delete-file
+               (find-files "third_party/torq-hw/cm" "libtorq_cm\\.a$"))
+             #t))
          (replace 'configure
            (lambda* (#:key outputs (configure-flags '()) generator build-type
                            tests? #:allow-other-keys)

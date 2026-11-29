@@ -1,5 +1,4 @@
 (channel
  (version 0)
- (directory "synaptics")
  (news-file "etc/news.txt")
  (url "file:///home/zacchae/.synaptics/zephyr/guix-synaptics"))
