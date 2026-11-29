@@ -103,14 +103,16 @@
 ;; consumers pull the raw origin via 'package-source.
 
 (define* (source-tree-build name inputs
-                            #:key outputs (system #f) (target #f)
+                            #:key source (outputs '("out")) system
                             #:allow-other-keys)
+  "Return the builder gexp copying the SOURCE checkout to the 'out
+output; INPUTS are the bag's input derivations (including source)."
   (with-imported-modules '((guix build utils))
     #~(begin
         (use-modules (guix build utils))
-        (copy-recursively
-         (assoc-ref %build-inputs "source")
-         (assoc-ref %outputs "out")))))
+        #$(with-build-variables '() outputs
+            #~(copy-recursively #+source
+                                (assoc-ref %outputs "out")))))))
 
 (define source-tree-build-system
   (build-system
