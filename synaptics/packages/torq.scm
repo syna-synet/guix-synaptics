@@ -121,14 +121,22 @@ output; INPUTS are the bag's input derivations (including source)."
     (name 'source-tree)
     (description "Copy a fetched source tree into the 'out' output")
     (lower
-     (lambda* (name #:key (source #f) (system #f) (target #f)
-                        #:allow-other-keys)
+     ;; As in cmake's lower: with this guile's lambda*, #:rest also
+     ;; captures the named keywords, so 'arguments' (minus the private
+     ;; ones) carries #:source/:system down to the bag build.
+     (lambda* (name
+               #:key source system target
+               #:allow-other-keys
+               #:rest arguments)
        (bag
         (name name)
         (system system)
         (target target)
         (host-inputs (if source (list (list "source" source)) '()))
-        (build source-tree-build))))))
+        (build source-tree-build)
+        (arguments (strip-keyword-arguments
+                    '(#:inputs #:native-inputs #:outputs)
+                    arguments)))))))
 
 ;; --- Sub-repo source packages -------------------------------------------
 ;; Pinned to the same revisions as torq-compiler's west manifest.  Each
