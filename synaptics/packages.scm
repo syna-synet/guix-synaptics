@@ -42,7 +42,7 @@
 (define %patch-path
   (make-parameter
    (cons (string-append (or %channel-root "/nonexistent-synaptics-channel")
-                        "/patches")
+                        "/synaptics/patches")
          (gnu:%patch-path))))
 
 (define (search-patch file-name)
