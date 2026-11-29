@@ -65,7 +65,7 @@
   ;; LAST: its un-prefixed search-patch would otherwise be shadowed by
   ;; (gnu packages)' own search-patch (same error message!).
   #:use-module (synaptics packages)
-  #:export (source-tree-build-system
+  #:export (source-tree-arguments
             torq-iree
             torq-llvm-project
             torq-torch-mlir
@@ -73,9 +73,9 @@
             torq-flatcc
             torq-benchmark
             torq-googletest
-            torq-nanobind
-            torq-robin-map
-            torq-libbacktrace
+            nanobind-src
+            robin-map-src
+            libbacktrace-src
             torq-compiler
             torq-compiler-source))
 
