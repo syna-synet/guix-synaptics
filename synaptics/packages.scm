@@ -64,28 +64,34 @@
 (define (copy-sources alist)
   "Return a gexp that, when used as a gexp input in a #:phases body
 (#$(copy-sources ...)), renders to the build PHASE that copies the
-sources of the packages in ALIST.  ALIST is a list of (PATH SOURCE)
-pairs, processed in order, in which SOURCE is a package (its origin is
-extracted via 'package-source) or a bare origin; for each pair the
-phase replaces PATH with a writable copy of the source tree, so a
-later entry may nest inside an earlier one's destination.  PATH is
-relative to the current working directory (the source root, for
-phases running after 'unpack) or absolute.  Each copy is made writable
-(files and directories) because the store trees are read-only and the
-build writes into them.  Note: the gexp body below is UNQUOTED — the
-gexp macro adds its own quote — and its (ungexp pairs) escape carries
-the source pairs, which the gexp machinery lowers to (PATH
-CHECKOUT-STORE-PATH) lists at lower time.  The pairs must be PROPER
-2-element lists, not dotted pairs: gexp's 'reference->sexp recurses
-into proper lists but treats dotted pairs as self-quoting, leaving
-the origins un-lowered (raw #<origin> in the builder script)."
-  (let ((pairs
-         (map (lambda (entry)
-                (list (car entry)
-                      (if (package? (cdr entry))
-                          (package-source (cdr entry))
-                          (cdr entry))))
-              alist)))
+sources in ALIST, a list of (PATH SOURCE) pairs, processed in order,
+in which SOURCE is a package (its origin is extracted via
+'package-source) or a bare origin; for each pair the phase replaces
+PATH with a writable copy of the source tree, so a later entry may
+nest inside an earlier one's destination.  PATH is relative to the
+current working directory (the source root, for phases running after
+'unpack) or absolute.  Each copy is made writable (files and
+directories) because the store trees are read-only and the build
+writes into them.
+
+The pairs are carried by an 'input-tuples->gexp inner gexp: its proc
+builds a QUOTED (PATH STORE-PATH) list at render time.  The quote is
+essential — a gexp splice is rendered into the builder script as bare
+code, where an unquoted list of strings would be eval'd as a call
+form ('Wrong type to apply'); this is the same pattern 'with-build-
+variables' uses for '%build-inputs.  (Plain list-valued gexp inputs
+are also not lowered: 'reference->sexp recurses into proper lists but
+treats dotted pairs as self-quoting, and a bare unquoted list of
+2-element lists would still eval as calls.)"
+  (let ((pairs-gexp
+         (input-tuples->gexp
+          (map (lambda (entry)
+                 (cons (car entry)
+                       (gexp-input
+                        (if (package? (cdr entry))
+                            (package-source (cdr entry))
+                            (cdr entry)))))
+               alist))))
     (gexp (lambda _
             (use-modules (guix build utils))
             (for-each
@@ -99,7 +105,7 @@ the origins un-lowered (raw #<origin> in the builder script)."
                  (for-each (lambda (f)
                              (false-if-exception (make-file-writable f)))
                            (find-files dst #:directories? #t))))
-             (ungexp pairs))
+             (ungexp pairs-gexp))
             #t))))
 
 ;;; packages.scm ends here
