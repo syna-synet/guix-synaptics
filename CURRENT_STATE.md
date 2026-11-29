@@ -1,4 +1,40 @@
-# CURRENT_STATE — guix-synaptics: TORQ compiler/runtime from source
+# CURRENT_STATE — zephyr integration branch (SR257 firmware in guix-synaptics)
+_Last updated 2026-11-29 ~01:45 (power-off). This worktree (branch `zephyr`)
+holds everything Synaptics-specific moved out of the guix-zephyr fork
+(commit b91eb7b). FULL notes: ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md
+(read that first!). Below the line, the pre-move guix-synaptics-agent notes
+(11-26) are preserved for the torq-compiler background.
+
+**State at power-off (2026-11-29 ~01:45):**
+- Branch has the SR257 firmware functionality (zephyr.scm, sr257.scm,
+  torq-sr2xx.scm, 31 patches, apps/npu_profiler, tools/, testdata/, results/,
+  channels-zephyr.scm, scripts/tm-zephyr.sh) — moved, NOT yet built from
+  this branch.
+- **BLOCKER (root-caused, fix pending):** `copy-sources` in
+  synaptics/packages.scm builds `(gexp '(lambda _ ...))` — the extra quote
+  makes the spliced 'prepare phase a DATA list at build time ("Wrong type
+  to apply"); master's torq-compiler verification rebuild failed on it
+  11-29 00:58 (/tmp/torq-guix-build.log; failing builder in store
+  9rk8mjkc...-torq-compiler-2.3.1-builder shows `(quote (lambda _ ...))` in
+  the phases). Fix: drop the quote -> `(gexp (lambda _ ...))` (matches the
+  with-build-variables idiom in pinned gexp.scm). Applies on master, then
+  rebase this branch.
+- Branch is STALE vs master: merge-base 8acb1ad; missing 82e383f, 819eb36
+  (source-tree fixes), 6916eb0 (docs), 2c168cd (paths).
+- STALE PATHS after the 01:05 tree move: channels-zephyr.scm guix-zephyr
+  URL -> must be file:///home/zacchae/.synaptics/guix/guix-zephyr;
+  tm-zephyr.sh `GZ=$(cd ../guix-zephyr && pwd)` dies under set -e -> point
+  at the canonical path; ~14 tools/*.sh refs to old
+  ~/.synaptics/zephyr/guix-zephyr/{tools,out,logs} -> make worktree-
+  relative (move out/kit-guix from old guix-zephyr untracked into this
+  worktree's out/ first, or the board flash defaults break).
+- Next-turn order: gexp proof (/tmp/gexp-test.scm via `guix repl <`), fix
+  copy-sources on master + commit, rebase zephyr, fix paths, build -n,
+  nohup real build (~5.5h torq-compiler), push both repos when verified.
+
+================ PRE-MOVE NOTES (guix-synaptics agent, 11-26) ================
+
+# (old) header was: # CURRENT_STATE — guix-synaptics: TORQ compiler/runtime from source
 
 _Last updated: 2026-11-29 ~16:05. **Tasks 4–6 DONE and committed**
 (42dbc58, plus follow-ups eb102ad/604d781/a8ee720/dea0690/b316d71 —
