@@ -336,9 +336,9 @@ torq-compiler builds against a writable copy.")
 
 ;; Where each sub-repo tree lands in the build, as (PATH . PACKAGE)
 ;; pairs for 'copy-sources (processed in order; later entries may nest
-;; inside earlier destinations).  Relative paths are under the source
-;; root (the cwd after 'unpack); the thunked absolute paths live in the
-;; work directory, as IREE's FetchContent pre-seed expects.
+;; inside earlier destinations).  Paths are relative to the source
+;; root, the cwd after 'unpack (the FetchContent pre-seed trees sit
+;; in the work directory, i.e. one level up: "../nanobind" etc.).
 (define %torq-sub-sources
   (let ((tp "third_party/iree/third_party"))
     `(("third_party/iree" . ,torq-iree)
@@ -348,13 +348,9 @@ torq-compiler builds against a writable copy.")
       (,(string-append tp "/flatcc") . ,torq-flatcc)
       (,(string-append tp "/benchmark") . ,torq-benchmark)
       (,(string-append tp "/googletest") . ,torq-googletest)
-      (,(lambda () (string-append (getenv "NIX_BUILD_TOP") "/nanobind"))
-        . ,torq-nanobind)
-      (,(lambda ()
-          (string-append (getenv "NIX_BUILD_TOP") "/nanobind/ext/robin_map"))
-        . ,torq-robin-map)
-      (,(lambda () (string-append (getenv "NIX_BUILD_TOP") "/libbacktrace"))
-        . ,torq-libbacktrace))))
+      ("../nanobind" . ,torq-nanobind)
+      ("../nanobind/ext/robin_map" . ,torq-robin-map)
+      ("../libbacktrace" . ,torq-libbacktrace))))
 
 ;; --- The TORQ compiler/runtime host build ------------------------------
 
@@ -461,7 +457,7 @@ torq-compiler builds against a writable copy.")
            ;; recurse into submodules, so each checkout is an
            ;; individual source-tree package — and makes it writable
            ;; (files and directories) for the build to write into.
-           ,#(copy-sources %torq-sub-sources))
+           #$(copy-sources %torq-sub-sources))
          (add-after 'prepare 'remove-prebuilt
            (lambda _
              (use-modules (guix build utils))
