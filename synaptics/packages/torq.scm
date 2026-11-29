@@ -116,8 +116,6 @@
   (build-system
     (name 'source-tree)
     (description "Copy a fetched source tree into the 'out' output")
-    (actions '(build))
-    (build source-tree-build)
     (lower
      (lambda* (name #:key (source #f) (system #f) (target #f)
                         #:allow-other-keys)
