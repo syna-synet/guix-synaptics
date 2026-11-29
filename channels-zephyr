@@ -2,7 +2,7 @@
 ;;; (the NPU profiler firmware).
 ;;;
 ;;; Usage (from this worktree's root):
-;;;   guix time-machine -C channels-zephyr.scm -- build zephyr-npu-profiler-sr257-rdk-cm85
+;;;   guix time-machine -C channels-zephyr -- build zephyr-npu-profiler-sr257-rdk-cm85
 ;;;   ./scripts/tm-zephyr.sh build zephyr-npu-profiler-sr257-rdk-cm85
 ;;;
 ;;; Both file:// channels track the COMMITTED state of their HEADs, so

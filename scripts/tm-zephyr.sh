@@ -1,6 +1,6 @@
 #!/bin/sh
 # tm-zephyr.sh — guix time-machine wrapper for the SR257 firmware
-# channel set (channels-zephyr.scm: guix-zephyr + this worktree).
+# channel set (channels-zephyr: guix-zephyr + this worktree).
 #
 # file:// channel checkout caches (~/.cache/guix/checkouts/<hash>) go
 # STALE: update-cached-checkout skips the fetch when origin/HEAD
@@ -26,4 +26,4 @@ for d in ~/.cache/guix/checkouts/*/; do
   esac
 done
 
-exec guix time-machine -C channels-zephyr.scm -- "$@"
+exec guix time-machine -C channels-zephyr -- "$@"
