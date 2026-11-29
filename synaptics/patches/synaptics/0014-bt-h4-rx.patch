@@ -1,0 +1,103 @@
+From: vitoli <vito.li@synaptics.com>
+Date: Tue, 3 Nov 2026 12:00:00 +0800
+Subject: [PATCH] fix(bluetooth): h4: close rx_thread vs ISR race on rx.buf
+
+When rx.fifo was already drained (stale rx.ready count) rx_thread reaches
+the "have_hdr && !rx.buf" allocation with UART RX IRQ still enabled. The
+ISR can then preempt get_rx() / the rx.buf store, read the payload into a
+buffer without its header (or allocate its own buffer that gets
+overwritten and leaked) and NULL rx.buf, so rx_thread dereferences NULL
+(seen as USAGE FAULT on A2DP AVRCP STOP).
+
+Disable UART RX IRQ while rx_thread touches the rx state. The allocation
+itself must not block with the IRQ disabled: under an RX burst (e.g. the
+peer's SDP queries during HFP SLC setup) the buffer pools can be
+momentarily exhausted, and with the UART IRQ off a pending Command
+Complete can never be received, so a K_FOREVER alloc deadlocks the whole
+HCI RX (seen as a system hang right after the earbuds' SDP queries on
+reconnect). Allocate with K_NO_WAIT and retry with the IRQ enabled;
+if the ISR allocated rx.buf itself during a retry window, take it over
+without re-copying the header.
+
+Depends on: porting_a2dp_src_sink_profile.patch (h4.c context).
+
+Note: the CONFIG_BT_HCI_SNOOP weak hooks and the h4_send() snoop call
+live in porting_a2dp_src_sink_profile.patch; this patch only carries the
+rx_thread race fix.
+
+---
+--- a/drivers/bluetooth/hci/h4.c
++++ b/drivers/bluetooth/hci/h4.c
+@@ -260,19 +260,62 @@
+ 	while (1) {
+ 		LOG_DBG("rx.buf %p", h4->rx.buf);
+ 
+-		/* We can only do the allocation if we know the initial
+-		 * header, since Command Complete/Status events must use the
+-		 * original command buffer (if available).
++		/* The rx state below is shared with the UART ISR. If rx.fifo
++		 * was already drained by a previous iteration (stale rx.ready
++		 * count), the inner loop never ran and UART RX IRQ is still
++		 * enabled here. The ISR could then preempt get_rx() / the
++		 * h4->rx.buf store, read the payload into a buffer whose
++		 * header was not copied yet, or allocate its own buffer that
++		 * we would overwrite (leak + truncated packet), and finally
++		 * NULL h4->rx.buf under our feet. Keep RX IRQ disabled while
++		 * the thread touches the rx state.
++		 *
++		 * The allocation itself must NOT block with the IRQ disabled:
++		 * under an RX burst (e.g. the SDP responses during HFP SLC
++		 * setup) the buffer pools can be momentarily exhausted, and
++		 * the only producer that frees them is the ISR + the host RX
++		 * path - with the UART IRQ off a half-received Command
++		 * Complete can never complete, so a K_FOREVER alloc here
++		 * deadlocks the whole HCI RX (seen as a system hang right
++		 * after the peer's SDP queries). Allocate with K_NO_WAIT and
++		 * retry with the IRQ enabled instead.
+ 		 */
+ 		if (h4->rx.have_hdr && !h4->rx.buf) {
+-			h4->rx.buf = get_rx(h4, K_FOREVER);
++			bool allocated_here = false;
++
++			do {
++				uart_irq_rx_disable(cfg->uart);
++				/* The ISR may have allocated (and already
++				 * header-copied) rx.buf for us while the IRQ
++				 * was enabled during the previous retry.
++				 */
++				if (h4->rx.buf != NULL) {
++					break;
++				}
++				h4->rx.buf = get_rx(h4, K_NO_WAIT);
++				if (h4->rx.buf != NULL) {
++					allocated_here = true;
++					break;
++				}
++				/* Let the ISR receive / the host free buffers,
++				 * then retry. Blocking here with the IRQ
++				 * disabled would deadlock the HCI RX under a
++				 * burst when a sync command's event is still
++				 * sitting in the UART FIFO.
++				 */
++				uart_irq_rx_enable(cfg->uart);
++				k_yield();
++			} while (true);
++
+ 			LOG_DBG("Got rx.buf %p", h4->rx.buf);
+-			if (h4->rx.remaining > net_buf_tailroom(h4->rx.buf)) {
+-				LOG_ERR("Not enough space in buffer");
+-				h4->rx.discard = h4->rx.remaining;
+-				reset_rx(h4);
+-			} else {
+-				copy_hdr(h4);
++			if (allocated_here) {
++				if (h4->rx.remaining > net_buf_tailroom(h4->rx.buf)) {
++					LOG_ERR("Not enough space in buffer");
++					h4->rx.discard = h4->rx.remaining;
++					reset_rx(h4);
++				} else {
++					copy_hdr(h4);
++				}
+ 			}
+ 		}
+ 

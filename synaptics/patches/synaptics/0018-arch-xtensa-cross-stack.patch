@@ -1,0 +1,47 @@
+From df6a589182da9a5f68550579549b52d706a3c129 Mon Sep 17 00:00:00 2001
+From: Rajdeep Shyam <rshyam@synaptics.com>
+Date: Mon, 31 Aug 2026 13:07:07 +0530
+Subject: [PATCH] arch: xtensa: mask interrupts during cross-stack return
+
+Prevent higher-level interrupts from preempting the cross-stack return
+sequence between RETW and the existing interrupt exit critical section.
+
+During this sequence, the caller register window has been restored, but
+the saved context pointer in A1 has not yet been restored. A nested
+interrupt at this point can save context using an intermediate stack and
+register-window state, resulting in incorrect interrupt exit accounting.
+
+Raise PS.INTLEVEL immediately before RETW. The existing RSIL in the
+caller keeps interrupts masked through nesting accounting and context
+restoration. Normal higher-level interrupt preemption remains enabled
+during the ISR body, and pending interrupts are handled after the saved
+processor state is restored.
+
+Signed-off-by: Rajdeep Shyam <rshyam@synaptics.com>
+---
+ arch/xtensa/include/xtensa_asm2.inc.S | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/arch/xtensa/include/xtensa_asm2.inc.S b/arch/xtensa/include/xtensa_asm2.inc.S
+index 5a911ab20ed..88537ef04eb 100644
+--- a/arch/xtensa/include/xtensa_asm2.inc.S
++++ b/arch/xtensa/include/xtensa_asm2.inc.S
+@@ -409,6 +409,15 @@ _xstack_call0_\@:
+ _xstack_skip_table_swap_\@:
+ #endif /* CONFIG_USERSPACE */
+ 
++#ifndef CONFIG_USERSPACE
++	rsil a3, XCHAL_NUM_INTLEVELS
++
++	/* The change masks interrupts before retw in non-userspace
++	 * builds, closing the unsafe cross-stack return window.
++	 * Interrupts remain enabled during the ISR body and are
++	 * restored normally after context restoration.
++	 */
++#endif
+ 	retw
+ _xstack_returned_\@:
+ .endm
+-- 
+2.34.1
+

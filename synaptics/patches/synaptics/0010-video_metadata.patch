@@ -1,0 +1,87 @@
+diff --git a/drivers/video/video_common.c b/drivers/video/video_common.c
+--- a/drivers/video/video_common.c
++++ b/drivers/video/video_common.c
+@@ -88,6 +88,8 @@ struct video_buffer *video_buffer_aligned_alloc(size_t size, size_t align, k_timeout_t timeout)
+ 	vbuf->memory = VIDEO_MEMORY_INTERNAL;
+ 	vbuf->size = size;
+ 	vbuf->bytesused = 0;
++	vbuf->metadata = NULL;
++	vbuf->metadata_size = 0U;
+ 
+ 	return vbuf;
+ }
+@@ -114,6 +116,8 @@ int video_buffer_release(struct video_buffer *vbuf)
+ 	}
+ 
+ 	video_buf[vbuf->index].buffer = NULL;
++	video_buf[vbuf->index].metadata = NULL;
++	video_buf[vbuf->index].metadata_size = 0U;
+ 
+ 	return 0;
+ }
+@@ -145,6 +149,8 @@ int video_import_buffer(uint8_t *mem, size_t sz, uint16_t *idx)
+ 	video_buf[ind].buffer = mem;
+ 	video_buf[ind].bytesused = 0;
+ 	video_buf[ind].timestamp = 0;
++	video_buf[ind].metadata = NULL;
++	video_buf[ind].metadata_size = 0U;
+ 
+ 	/* Return the buffer index to the requester */
+ 	*idx = ind;
+@@ -154,17 +160,24 @@ int video_enqueue(const struct device *dev, struct video_buffer *buf)
+ {
+-	const struct video_driver_api *api = (const struct video_driver_api *)dev->api;
++	const struct video_driver_api *api;
+ 
+-	if (dev == NULL || buf == NULL || buf->index >= CONFIG_VIDEO_BUFFER_POOL_NUM_MAX ||
+-	    (buf->type != VIDEO_BUF_TYPE_INPUT && buf->type != VIDEO_BUF_TYPE_OUTPUT)) {
++	if (dev == NULL || buf == NULL ||
++	    buf->index >= CONFIG_VIDEO_BUFFER_POOL_NUM_MAX ||
++	    (buf->type != VIDEO_BUF_TYPE_INPUT && buf->type != VIDEO_BUF_TYPE_OUTPUT &&
++	     buf->type != VIDEO_BUF_TYPE_METADATA)) {
+ 		return -EINVAL;
+ 	}
++	if ((buf->metadata == NULL) != (buf->metadata_size == 0U)) {
++		return -EINVAL;
++	}
+ 
+ 	api = (const struct video_driver_api *)dev->api;
+-	if (api->enqueue == NULL) {
++	if (api == NULL || api->enqueue == NULL) {
+ 		return -ENOSYS;
+ 	}
+ 
+ 	video_buf[buf->index].type = buf->type;
++	video_buf[buf->index].metadata = buf->metadata;
++	video_buf[buf->index].metadata_size = buf->metadata_size;
+ 
+ 	return api->enqueue(dev, &video_buf[buf->index]);
+ }
+diff --git a/include/zephyr/drivers/video.h b/include/zephyr/drivers/video.h
+--- a/include/zephyr/drivers/video.h
++++ b/include/zephyr/drivers/video.h
+@@ -49,6 +49,8 @@ enum video_buf_type {
+ 	VIDEO_BUF_TYPE_INPUT = 1,
+ 	/** output buffer type */
+ 	VIDEO_BUF_TYPE_OUTPUT = 2,
++	/** metadata (e.g. sensor embedded data) buffer type */
++	VIDEO_BUF_TYPE_METADATA = 3,
+ };
+ 
+ /**
+@@ -170,5 +172,14 @@ struct video_buffer {
+ 	 * the frame in bytes.
+ 	 */
+ 	uint16_t line_offset;
++	/**
++	 * Optional caller-owned metadata storage associated with this frame.
++	 * The pointer is borrowed by the driver and must remain valid until the
++	 * buffer is dequeued (or enqueue fails). This is distinct from a buffer
++	 * whose type is VIDEO_BUF_TYPE_METADATA, where buffer/size hold the data.
++	 */
++	void *metadata;
++	/** Capacity of metadata storage in bytes; zero when metadata is NULL. */
++	size_t metadata_size;
+ };
+ 
+ /**

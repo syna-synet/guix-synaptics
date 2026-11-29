@@ -1,0 +1,40 @@
+diff --git a/drivers/serial/uart_ns16550.c b/drivers/serial/uart_ns16550.c
+index 179d400565b..fdf05681413 100644
+--- a/drivers/serial/uart_ns16550.c
++++ b/drivers/serial/uart_ns16550.c
+@@ -332,6 +332,9 @@ static void uart_ns16550_async_rx_timeout(struct k_work *work);
+ static void uart_ns16550_async_tx_timeout(struct k_work *work);
+ #endif
+ 
++static void uart_ns16550_irq_rx_enable(const struct device *dev);
++static void uart_ns16550_irq_rx_disable(const struct device *dev);
++
+ /** Device config structure */
+ struct uart_ns16550_dev_config {
+ 	union {
+@@ -821,18 +824,21 @@ static int uart_ns16550_pm_action(const struct device *dev, enum pm_device_actio
+ 
+ 	switch (action) {
+ 	case PM_DEVICE_ACTION_RESUME:
+-		break;
+-	case PM_DEVICE_ACTION_SUSPEND:
+-		break;
+ 	case PM_DEVICE_ACTION_TURN_ON:
+-		return uart_ns16550_configure(dev, uart_cfg);
++		uart_ns16550_configure(dev, uart_cfg);
++		uart_ns16550_irq_rx_enable(dev);
++		return 0;
+ 	case PM_DEVICE_ACTION_TURN_OFF:
++	case PM_DEVICE_ACTION_SUSPEND:
++		//uart_ns16550_irq_rx_disable(dev);
++#if 0
+ 		if (dev_cfg->clock_dev != NULL) {
+ 			ret = clock_control_off(dev_cfg->clock_dev, dev_cfg->clock_subsys);
+ 		}
+ 		if (ret != 0 && ret != -EALREADY && ret != -ENOSYS) {
+ 			return ret;
+ 		}
++#endif
+ 		break;
+ 	default:
+ 		return -ENOTSUP;

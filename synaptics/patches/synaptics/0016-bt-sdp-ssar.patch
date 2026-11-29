@@ -1,0 +1,65 @@
+From: vitoli <vito.li@synaptics.com>
+Date: Wed, 4 Nov 2026 16:00:00 +0800
+Subject: [PATCH] bluetooth: sdp: use SEQ16 for the SSA response outer sequence
+
+sdp_svc_search_att_req() declared the outer Data Element Sequence of the
+ServiceSearchAttribute response as SEQ8, whose 1-byte length overflows as
+soon as the combined attribute lists exceed 255 bytes. With several
+classic profiles registered (A2DP sink/source, AVRCP CT/TG, HFP HF/AG)
+a phone's "all records" search returns more than that, the truncated
+length makes the response malformed and the phone gives up on the
+profiles (pairing/connect issues).
+
+Declare the outer sequence as SEQ16 (3-byte header) and write the
+big-endian 16-bit size.
+
+Depends on: porting_a2dp_src_sink_profile.patch (sdp.c context).
+
+---
+ subsys/bluetooth/host/classic/sdp.c | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/subsys/bluetooth/host/classic/sdp.c b/subsys/bluetooth/host/classic/sdp.c
+index cc1a1d3b2f4..d5c0a932b4e 100644
+--- a/subsys/bluetooth/host/classic/sdp.c
++++ b/subsys/bluetooth/host/classic/sdp.c
+@@ -1405,7 +1405,7 @@ static uint16_t sdp_svc_search_att_req(struct bt_sdp *sdp, struct net_buf *buf,
+ 	struct net_buf *rsp_buf, *rsp_buf_cpy;
+ 	struct bt_sdp_record *record, *next;
+ 	struct bt_sdp_att_rsp *rsp;
+-	uint8_t *seq = NULL;
++	struct bt_sdp_data_elem_seq *seq = NULL;
+ 	uint16_t max_att_len, res, att_list_len = 0U;
+ 	uint16_t sending_len;
+ 	size_t num_filters;
+@@ -1478,13 +1478,13 @@ static uint16_t sdp_svc_search_att_req(struct bt_sdp *sdp, struct net_buf *buf,
+ 
+ 	/* Add headers only if this is not a partial response */
+ 	if (!cont_state_size) {
+-		net_buf_add_u8(rsp_buf, BT_SDP_SEQ8);
+-		seq = net_buf_add(rsp_buf, sizeof(uint8_t));
+-		*seq = 0U;
++		seq = net_buf_add(rsp_buf, sizeof(*seq));
++		seq->type = BT_SDP_SEQ16;
++		seq->size = 0U;
+ 
+-		/* 2 bytes for Outer Data Element Sequence declaration */
+-		att_list_len = 2;
+-		max_att_len -= 2;
++		/* 3 bytes for Outer Data Element Sequence declaration */
++		att_list_len = sizeof(*seq);
++		max_att_len -= sizeof(*seq);
+ 	}
+ 
+ 	rsp_buf_cpy = rsp_buf;
+@@ -1564,7 +1564,7 @@ static uint16_t sdp_svc_search_att_req(struct bt_sdp *sdp, struct net_buf *buf,
+ 
+ 	rsp->att_list_len = sys_cpu_to_be16(att_list_len);
+ 	if (seq) {
+-		*seq = (uint8_t)state.att_list_size;
++		seq->size = sys_cpu_to_be16(state.att_list_size);
+ 	}
+ 
+ 	LOG_INF("SDP SSAR resp: att_list_len=%u att_list_size=%u buf_len=%u",
+-- 
+2.43.0

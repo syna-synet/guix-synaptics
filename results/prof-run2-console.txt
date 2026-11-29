@@ -1,0 +1,35 @@
+prof status
+model : face_1x320x320x1_i8 (embedded, 398113 bytes)
+inputs: 1  outputs: 2
+  in[0]  input_0 size=102400
+  out[0] output_0 size=795
+  out[1] output_1 size=3180
+runs=50 warmup=3
+[1;32mprof> [mprof model face
+[1;32mprof> [mprof input synth
+input filled (synthetic)
+[1;32mprof> [mprof runs 100
+timed runs = 100
+[1;32mprof> [mprof warmup 3
+warmup runs = 3
+[1;32mprof> [mprof go
+  1/100
+  11/100
+  21/100
+  31/100
+  41/100
+  51/100
+  61/100
+  71/100
+  81/100
+  91/100
+PROFILER_JSON {"evt":"profiler","board":"sr257_rdk","core":"cm85","model":"face_1x320x320x1_i8","src":"embedded","model_bytes":398113,"load_ms":1,"input_ns":428,"input":"synthetic","warmup":3,"runs":100,"ok":100,"fail":0,"min_us":4437.09,"max_us":4461.18,"mean_us":4449.52,"std_us":4.75,"p50_us":4449.10,"p90_us":4456.41,"p99_us":4461.18,"throughput_fps":224.74,"cpu_mhz":800,"tick_hz":800000}
+[1;32mprof> [mprof status
+model : face_1x320x320x1_i8 (embedded, 398113 bytes)
+inputs: 1  outputs: 2
+  in[0]  input_0 size=102400
+  out[0] output_0 size=795
+  out[1] output_1 size=3180
+runs=100 warmup=3
+last  : mean 4449.5 us, fps 224.74
+[1;32mprof> [m

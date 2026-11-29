@@ -1,0 +1,14 @@
+diff --git a/include/zephyr/sys/atomic.h b/include/zephyr/sys/atomic.h
+index f0c09936b3a..1ea43422d21 100644
+--- a/include/zephyr/sys/atomic.h
++++ b/include/zephyr/sys/atomic.h
+@@ -39,7 +39,8 @@ extern "C" {
+ /* Default.  See this file for the Doxygen reference: */
+ #include <zephyr/sys/atomic_builtin.h>
+ #else
+-#error "CONFIG_ATOMIC_OPERATIONS_* not defined"
++/* Default.  See this file for the Doxygen reference: */
++#include <zephyr/sys/atomic_builtin.h>
+ #endif
+
+ /* Portable higher-level utilities: */

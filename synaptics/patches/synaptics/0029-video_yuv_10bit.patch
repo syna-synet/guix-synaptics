@@ -1,0 +1,202 @@
+diff --git a/drivers/video/video_common.c b/drivers/video/video_common.c
+index a71d9aedb2b..3ded591ef09 100644
+--- a/drivers/video/video_common.c
++++ b/drivers/video/video_common.c
+@@ -665,27 +665,76 @@ fallback:
+ 
+ int video_estimate_fmt_size(struct video_format *fmt)
+ {
+-	if (fmt == NULL) {
++	uint64_t w, pitch, size;
++	uint32_t num = 2U; /* size = pitch * height * num / 2 */
++
++	if (fmt == NULL || fmt->width == 0U || fmt->height == 0U) {
+ 		return -EINVAL;
+ 	}
+ 
++	w = fmt->width;
++	size = w * fmt->height;
++
+ 	switch (fmt->pixelformat) {
+ 	case VIDEO_PIX_FMT_JPEG:
+ 	case VIDEO_PIX_FMT_H264:
+ 		/* Rough estimate for the worst case (quality = 100) */
++		if (size > UINT32_MAX / 2U) {
++			return -ERANGE;
++		}
+ 		fmt->pitch = 0;
+-		fmt->size = fmt->width * fmt->height * 2;
++		fmt->size = size * 2U;
++		return 0;
++	case VIDEO_PIX_FMT_P010:
++		pitch = w * 2U;
++		num = 3U;
++		break;
++	case VIDEO_PIX_FMT_P210:
++		pitch = w * 2U;
++		num = 4U;
++		break;
++	case VIDEO_PIX_FMT_T010:
++		pitch = DIV_ROUND_UP(w, 12U) * 16U;
++		num = 3U;
++		break;
++	case VIDEO_PIX_FMT_T210:
++		pitch = DIV_ROUND_UP(w, 12U) * 16U;
++		num = 4U;
++		break;
++	case VIDEO_PIX_FMT_V010:
++		pitch = DIV_ROUND_UP(w * 10U, 128U) * 16U;
++		num = 3U;
++		break;
++	case VIDEO_PIX_FMT_V210:
++		pitch = DIV_ROUND_UP(w * 10U, 128U) * 16U;
++		num = 4U;
+ 		break;
+ 	default:
+ 		/* Uncompressed format */
+-		fmt->pitch = fmt->width * video_bits_per_pixel(fmt->pixelformat) / BITS_PER_BYTE;
+-		if (fmt->pitch == 0) {
++		pitch = w * video_bits_per_pixel(fmt->pixelformat) / BITS_PER_BYTE;
++		if (pitch == 0U) {
+ 			return -ENOTSUP;
+ 		}
+-		fmt->size = fmt->pitch * fmt->height;
+ 		break;
+ 	}
+ 
++	/* 4:2:0 (num 3) subsamples chroma in both directions, 4:2:2 (num 4) horizontally */
++	if (num > 2U && (((fmt->width | (num == 3U ? fmt->height : 0U)) & 1U) != 0U)) {
++		return -EINVAL;
++	}
++
++	if (pitch > UINT32_MAX) {
++		return -ERANGE;
++	}
++
++	size = pitch * fmt->height;
++	if (size > (uint64_t)UINT32_MAX * 2U / num) {
++		return -ERANGE;
++	}
++
++	fmt->pitch = pitch;
++	fmt->size = size * num / 2U;
++
+ 	return 0;
+ }
+ 
+diff --git a/include/zephyr/drivers/video.h b/include/zephyr/drivers/video.h
+index 185bc879cfd..4f66af8aa43 100644
+--- a/include/zephyr/drivers/video.h
++++ b/include/zephyr/drivers/video.h
+@@ -1094,8 +1094,10 @@ int64_t video_get_csi_link_freq(const struct device *dev, uint8_t bpp, uint8_t l
+  *
+  * This helper should only be used by drivers that support the whole image frame.
+  *
+- * For uncompressed formats, it gives the actual size and pitch of the
+- * whole raw image without any padding.
++ * For uncompressed formats, it gives the pitch and size of the whole raw
++ * image. For 10-bit semi-planar formats (P010, P210, T010, T210, V010, V210),
++ * the pitch accounts for the sample storage layout and the size includes all
++ * image planes.
+  *
+  * For compressed formats, it gives a rough estimate size of a complete
+  * compressed frame.
+@@ -2034,8 +2036,14 @@ int video_transfer_buffer(const struct device *src, const struct device *sink,
+  */
+ #define VIDEO_FOREACH_YUV_SEMI_PLANAR(X, ...)					\
+ 	X(VIDEO_PIX_FMT_NV12, __VA_ARGS__)					\
++	X(VIDEO_PIX_FMT_P010, __VA_ARGS__)					\
++	X(VIDEO_PIX_FMT_T010, __VA_ARGS__)					\
++	X(VIDEO_PIX_FMT_V010, __VA_ARGS__)					\
+ 	X(VIDEO_PIX_FMT_NV21, __VA_ARGS__)					\
+ 	X(VIDEO_PIX_FMT_NV16, __VA_ARGS__)					\
++	X(VIDEO_PIX_FMT_P210, __VA_ARGS__)					\
++	X(VIDEO_PIX_FMT_T210, __VA_ARGS__)					\
++	X(VIDEO_PIX_FMT_V210, __VA_ARGS__)					\
+ 	X(VIDEO_PIX_FMT_NV61, __VA_ARGS__)					\
+ 	X(VIDEO_PIX_FMT_NV24, __VA_ARGS__)					\
+ 	X(VIDEO_PIX_FMT_NV42, __VA_ARGS__)
+@@ -2064,6 +2072,22 @@ int video_transfer_buffer(const struct device *src, const struct device *sink,
+  */
+ #define VIDEO_PIX_FMT_NV12 VIDEO_FOURCC('N', 'V', '1', '2')
+ 
++/** 10-bit YUV 4:2:0 semi-planar format in 16-bit samples. */
++#define VIDEO_PIX_FMT_P010 VIDEO_FOURCC('P', '0', '1', '0')
++
++/**
++ * 10-bit YUV 4:2:0 semi-planar format in double-word (32-bit) words.
++ * Three 10-bit samples are stored per 32-bit word. Line pitch is
++ * `DIV_ROUND_UP(width, 12) * 16` bytes for both the luma and chroma planes.
++ */
++#define VIDEO_PIX_FMT_T010 VIDEO_FOURCC('T', '0', '1', '0')
++
++/**
++ * 10-bit YUV 4:2:0 semi-planar format with tightly packed samples (10 bits per sample).
++ * Line pitch is `DIV_ROUND_UP(width * 10, 128) * 16` bytes for both the luma and chroma planes.
++ */
++#define VIDEO_PIX_FMT_V010 VIDEO_FOURCC('V', '0', '1', '0')
++
+ /**
+  * Chroma (U/V) are subsampled horizontaly and vertically
+  *
+@@ -2114,6 +2138,22 @@ int video_transfer_buffer(const struct device *src, const struct device *sink,
+  */
+ #define VIDEO_PIX_FMT_NV16 VIDEO_FOURCC('N', 'V', '1', '6')
+ 
++/** 10-bit YUV 4:2:2 semi-planar format in 16-bit samples. */
++#define VIDEO_PIX_FMT_P210 VIDEO_FOURCC('P', '2', '1', '0')
++
++/**
++ * 10-bit YUV 4:2:2 semi-planar format in double-word (32-bit) words.
++ * Three 10-bit samples are stored per 32-bit word. Line pitch is
++ * `DIV_ROUND_UP(width, 12) * 16` bytes for both the luma and chroma planes.
++ */
++#define VIDEO_PIX_FMT_T210 VIDEO_FOURCC('T', '2', '1', '0')
++
++/**
++ * 10-bit YUV 4:2:2 semi-planar format with tightly packed samples (10 bits per sample).
++ * Line pitch is `DIV_ROUND_UP(width * 10, 128) * 16` bytes for both the luma and chroma planes.
++ */
++#define VIDEO_PIX_FMT_V210 VIDEO_FOURCC('V', '2', '1', '0')
++
+ /**
+  * Chroma (U/V) are subsampled horizontaly
+  *
+@@ -2385,7 +2425,14 @@ int video_transfer_buffer(const struct device *src, const struct device *sink,
+ 	(0 VIDEO_FOREACH_YUV_FULL_PLANAR(_VIDEO_FMT_OR_EQ, pixfmt))
+ 
+ /**
+- * @brief Get number of bits per pixel of a pixel format
++ * @brief Return the nominal bits per pixel for a video format.
++ *
++ * This represents the logical image bit depth, excluding
++ * storage-container overhead, packing overhead, and row alignment.
++ *
++ * Do not use this value to calculate DMA buffer sizes.
++ * Use video_estimate_fmt_size() to obtain the required
++ * pitch and buffer size.
+  *
+  * @param pixfmt FourCC pixel format value (@ref video_pixel_formats).
+  *
+@@ -2417,6 +2464,10 @@ static inline unsigned int video_bits_per_pixel(uint32_t pixfmt)
+ 	case VIDEO_PIX_FMT_YUV420:
+ 	case VIDEO_PIX_FMT_YVU420:
+ 		return 12;
++	case VIDEO_PIX_FMT_P010:
++	case VIDEO_PIX_FMT_V010:
++	case VIDEO_PIX_FMT_T010:
++		return 15;
+ 	case VIDEO_PIX_FMT_SBGGR14P:
+ 	case VIDEO_PIX_FMT_SGBRG14P:
+ 	case VIDEO_PIX_FMT_SGRBG14P:
+@@ -2456,6 +2507,10 @@ static inline unsigned int video_bits_per_pixel(uint32_t pixfmt)
+ 	case VIDEO_PIX_FMT_NV16:
+ 	case VIDEO_PIX_FMT_NV61:
+ 		return 16;
++	case VIDEO_PIX_FMT_P210:
++	case VIDEO_PIX_FMT_V210:
++	case VIDEO_PIX_FMT_T210:
++		return 20;
+ 	case VIDEO_PIX_FMT_BGR24:
+ 	case VIDEO_PIX_FMT_RGB24:
+ 	case VIDEO_PIX_FMT_RGB24P:

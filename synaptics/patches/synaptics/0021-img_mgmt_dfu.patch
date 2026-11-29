@@ -1,0 +1,127 @@
+diff --git a/subsys/dfu/Kconfig b/subsys/dfu/Kconfig
+index f8ff30c8100..7f83be027cc 100644
+--- a/subsys/dfu/Kconfig
++++ b/subsys/dfu/Kconfig
+@@ -25,7 +25,7 @@ choice
+ 
+ config MCUBOOT_IMG_MANAGER
+ 	bool "Image manager for mcuboot"
+-	depends on FLASH_MAP
++	depends on FLASH_MAP || FLASH_MAP_SYNA
+ 	select MCUBOOT_BOOTUTIL_LIB
+ 	help
+ 	  Enable support for managing DFU image downloaded using mcuboot.
+diff --git a/subsys/mgmt/mcumgr/grp/img_mgmt/src/zephyr_img_mgmt.c b/subsys/mgmt/mcumgr/grp/img_mgmt/src/zephyr_img_mgmt.c
+index e3a323b0b1b..53fbbda077d 100644
+--- a/subsys/mgmt/mcumgr/grp/img_mgmt/src/zephyr_img_mgmt.c
++++ b/subsys/mgmt/mcumgr/grp/img_mgmt/src/zephyr_img_mgmt.c
+@@ -524,6 +524,42 @@ out:
+ int img_mgmt_write_image_data(unsigned int offset, const void *data, unsigned int num_bytes,
+ 			      bool last)
+ {
++#if defined(CONFIG_FLASH_MAP_SYNA)
++	static const struct flash_area *fa;
++	int rc;
++
++	if (offset == 0U) {
++		if (fa != NULL) {
++			flash_area_close(fa);
++			fa = NULL;
++		}
++
++		rc = flash_area_open(g_img_mgmt_state.area_id, &fa);
++		if (rc != 0) {
++			LOG_ERR("Failed to open flash area ID %u: %d",
++				g_img_mgmt_state.area_id, rc);
++			return IMG_MGMT_ERR_FLASH_OPEN_FAILED;
++		}
++	} else if (fa == NULL) {
++		return IMG_MGMT_ERR_FLASH_CONTEXT_NOT_SET;
++	}
++
++	rc = flash_area_write(fa, offset, data, num_bytes);
++	if (rc != 0) {
++		LOG_ERR("Failed to write image data at off=%u len=%u rc=%d",
++			offset, num_bytes, rc);
++		flash_area_close(fa);
++		fa = NULL;
++		return IMG_MGMT_ERR_FLASH_WRITE_FAILED;
++	}
++
++	if (last) {
++		flash_area_close(fa);
++		fa = NULL;
++	}
++
++	return IMG_MGMT_ERR_OK;
++#else
+ 	static struct flash_img_context ctx;
+ 
+ 	if (offset == 0) {
+@@ -537,6 +573,7 @@ int img_mgmt_write_image_data(unsigned int offset, const void *data, unsigned in
+ 	}
+ 
+ 	return IMG_MGMT_ERR_OK;
++#endif
+ }
+ #endif
+ 
+@@ -544,9 +581,12 @@ int img_mgmt_erase_image_data(unsigned int off, unsigned int num_bytes)
+ {
+ 	const struct flash_area *fa;
+ 	int rc;
++#if !defined(CONFIG_FLASH_MAP_SYNA)
+ 	const struct device *dev;
+ 	struct flash_pages_info page;
+ 	off_t page_offset;
++#endif
++	struct flash_sector sector;
+ 	size_t erase_size;
+ 
+ 	if (off != 0) {
+@@ -562,6 +602,16 @@ int img_mgmt_erase_image_data(unsigned int off, unsigned int num_bytes)
+ 	}
+ 
+ 	/* Align requested erase size to the erase-block-size */
++#if defined(CONFIG_FLASH_MAP_SYNA)
++	rc = flash_area_get_sector(fa, (off_t)num_bytes - 1, &sector);
++	if (rc != 0) {
++		LOG_ERR("bad offset (0x%x)", num_bytes - 1);
++		rc = IMG_MGMT_ERR_INVALID_PAGE_OFFSET;
++		goto end_fa;
++	}
++
++	erase_size = (size_t)sector.fs_off + sector.fs_size;
++#else
+ 	dev = flash_area_get_device(fa);
+ 
+ 	if (dev == NULL) {
+@@ -578,6 +628,7 @@ int img_mgmt_erase_image_data(unsigned int off, unsigned int num_bytes)
+ 	}
+ 
+ 	erase_size = page.start_offset + page.size - fa->fa_off;
++#endif
+ 	rc = flash_area_flatten(fa, boot_get_image_start_offset(g_img_mgmt_state.area_id),
+ 				erase_size);
+ 
+@@ -599,9 +650,20 @@ int img_mgmt_erase_image_data(unsigned int off, unsigned int num_bytes)
+ 	/* erase the image trailer area if it was not erased */
+ 	off = boot_get_trailer_status_offset(fa->fa_size);
+ 	if (off >= erase_size) {
++#if defined(CONFIG_FLASH_MAP_SYNA)
++		rc = flash_area_get_sector(fa, off, &sector);
++		if (rc != 0) {
++			LOG_ERR("bad trailer offset (0x%lx)", (long)off);
++			rc = IMG_MGMT_ERR_INVALID_PAGE_OFFSET;
++			goto end_fa;
++		}
++
++		off = sector.fs_off;
++#else
+ 		rc = flash_get_page_info_by_offs(dev, fa->fa_off + off, &page);
+ 
+ 		off = page.start_offset - fa->fa_off;
++#endif
+ 		erase_size = fa->fa_size - off;
+ 
+ 		rc = flash_area_flatten(fa, off, erase_size);

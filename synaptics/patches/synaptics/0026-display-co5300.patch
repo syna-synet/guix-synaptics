@@ -1,0 +1,100 @@
+diff --git a/drivers/display/display_co5300.c b/drivers/display/display_co5300.c
+index bf1d7d688d2..38c30bff361 100644
+--- a/drivers/display/display_co5300.c
++++ b/drivers/display/display_co5300.c
+@@ -18,8 +18,7 @@ LOG_MODULE_REGISTER(co5300, CONFIG_DISPLAY_LOG_LEVEL);
+ #include <zephyr/sys/byteorder.h>
+ #include <zephyr/kernel.h>
+ #include <zephyr/linker/devicetree_regions.h>
+-#include <fsl_lcdif.h>
+-#include <fsl_mipi_dsi.h>
++#include <zephyr/drivers/pinctrl.h>
+ 
+ /* display command structure passed to mipi to control the display */
+ struct display_cmds {
+@@ -29,6 +28,7 @@ struct display_cmds {
+ 
+ struct co5300_config {
+ 	const struct device *mipi_dsi;
++	IF_ENABLED(CONFIG_PINCTRL, (const struct pinctrl_dev_config *pcfg;))
+ 	const struct gpio_dt_spec reset_gpios;
+ 	const struct gpio_dt_spec backlight_gpios;
+ 	const struct gpio_dt_spec tear_effect_gpios;
+@@ -60,9 +60,7 @@ uint8_t lcm_init_cmds[] = {	0xFE, 0x1, 0x20,
+ 				0x35, 0x1, 0x00,
+ 				0x53, 0x1, 0x20,
+ 				0x51, 0x1, 0xFF,
+-				0x63, 0x1, 0xFF,
+-				0x2A, 0x4, 0x00, 0x06, 0x01, 0xD7,
+-				0x2B, 0x4, 0x00, 0x00, 0x01, 0xD1};
++				0x63, 0x1, 0xFF};
+ 
+ static void co5300_tear_effect_isr_handler(const struct device *gpio_dev,
+ 			struct gpio_callback *cb, uint32_t pins)
+@@ -435,8 +433,12 @@ static int co5300_init(const struct device *dev)
+ 	int ret = 0;
+ 
+ 	/* Attach to MIPI DSI host */
+-	mdev.data_lanes = config->num_of_lanes;
+-	mdev.pixfmt = data->pixel_format;
++	mdev.data_lanes      = config->num_of_lanes;
++	mdev.pixfmt          = data->pixel_format;
++
++	mdev.timings.hactive = config->panel_width;
++	mdev.timings.vactive = config->panel_height;
++
+ 	ret = mipi_dsi_attach(config->mipi_dsi, config->channel, &mdev);
+ 	if (ret < 0) {
+ 		LOG_ERR("Could not attach to MIPI-DSI host");
+@@ -508,6 +510,16 @@ static int co5300_init(const struct device *dev)
+ 		return ret;
+ 	}
+ 
++#if defined(CONFIG_PINCTRL)
++	if (config->pcfg != NULL) {
++		int ret = pinctrl_apply_state(config->pcfg, PINCTRL_STATE_DEFAULT);
++		if (ret < 0) {
++			LOG_ERR("pinctrl_apply_state failed for panel %s (%d)", dev->name, ret);
++			return ret;
++		}
++	}
++#endif
++
+ 	/* Clear frame buffer. */
+ 	memset(data->frame_ptr, 0,
+ 		config->panel_height * data->frame_pitch * data->bytes_per_pixel);
+@@ -541,8 +553,12 @@ static DEVICE_API(display, co5300_api) = {
+ #define CO5300_FRAMEBUFFER(node_id) co5300_frame_buffer_##node_id
+ 
+ #define CO5300_DEVICE_INIT(node_id)								\
++	IF_ENABLED(CONFIG_PINCTRL, (PINCTRL_DT_INST_DEFINE(node_id);))			\
+ 	static const struct co5300_config co5300_config_##node_id = {				\
+ 		.mipi_dsi = DEVICE_DT_GET(DT_INST_BUS(node_id)),				\
++		IF_ENABLED(CONFIG_PINCTRL, (.pcfg = COND_CODE_1(\
++				DT_NODE_HAS_PROP(DT_DRV_INST(node_id), pinctrl_0), \
++				(PINCTRL_DT_INST_DEV_CONFIG_GET(node_id)), (NULL)),)) \
+ 		.num_of_lanes = DT_INST_PROP_BY_IDX(node_id, data_lanes, 0),			\
+ 		.channel = DT_INST_REG_ADDR(node_id),						\
+ 		.reset_gpios = GPIO_DT_SPEC_INST_GET_OR(node_id, reset_gpios, {0}),		\
+@@ -565,7 +581,7 @@ static DEVICE_API(display, co5300_api) = {
+ 			    &co5300_data_##node_id,						\
+ 			    &co5300_config_##node_id,						\
+ 			    POST_KERNEL,							\
+-			    CONFIG_APPLICATION_INIT_PRIORITY,					\
++			    CONFIG_DISPLAY_INIT_PRIORITY,					\
+ 			    &co5300_api);
+ 
+ DT_INST_FOREACH_STATUS_OKAY(CO5300_DEVICE_INIT)
+diff --git a/dts/bindings/display/chipone,co5300.yaml b/dts/bindings/display/chipone,co5300.yaml
+index b164236d99f..4a96dae34e1 100644
+--- a/dts/bindings/display/chipone,co5300.yaml
++++ b/dts/bindings/display/chipone,co5300.yaml
+@@ -7,7 +7,7 @@ description: The Chipone CO5300 is a Circular Display Controller
+ 
+ compatible: "chipone,co5300"
+ 
+-include: [mipi-dsi-device.yaml, display-controller.yaml]
++include: [mipi-dsi-device.yaml, display-controller.yaml, pinctrl-device.yaml]
+ 
+ properties:
+   reset-gpios:

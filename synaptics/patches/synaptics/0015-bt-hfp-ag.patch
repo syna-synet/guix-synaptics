@@ -1,0 +1,595 @@
+From: vitoli <vito.li@synaptics.com>
+Date: Tue, 22 Sep 2026 16:35:50 +0800
+Subject: [PATCH] fix(bluetooth): add HFP AG/HF AirPods interop patch
+
+HFP SLC interop fixes for accessories (AirPods et al.) that stall the
+service-level connection, on both roles:
+
+AG (hfp_ag.c):
+- Arm a 5 s first-AT timeout after the HF RFCOMM connect; if no AT+BRSF
+  arrives, request BR/EDR authentication + encryption and retry the HFP
+  connection once, then drop the ACL.
+- Connect the RFCOMM DLC from the SDP-discovered HF channel instead of
+  a hardcoded one.
+- Cap the RFCOMM MTU (BT_HFP_AG_RFCOMM_MTU 256).
+
+HF (hfp_hf.c):
+- Mirror the AG fix: arm the same 5 s first-AT-response timeout after
+  AT+BRSF is sent; if the AG never responds, request BR/EDR
+  authentication + encryption and retry once, then drop the ACL.
+
+Shared (rfcomm.c):
+- Delay the dlc->ops->connected callback until the peer's MSC frame is
+  seen (remote_msc), so the upper layer does not start the SLC before
+  the remote modem-status handshake.
+- RFCOMM credit-mode tuning (default credit MIN(max,7)).
+- PN/MSC/credit tracing.
+
+---
+diff --git a/include/zephyr/bluetooth/classic/rfcomm.h b/include/zephyr/bluetooth/classic/rfcomm.h
+index d4b8119d1ca..d01cc50af75 100644
+--- a/include/zephyr/bluetooth/classic/rfcomm.h
++++ b/include/zephyr/bluetooth/classic/rfcomm.h
+@@ -121,6 +121,7 @@ struct bt_rfcomm_dlc {
+ 	uint8_t                    dlci;
+ 	uint8_t                    state;
+ 	uint8_t                    rx_credit;
++	uint8_t                    remote_msc;
+ };
+ 
+ struct bt_rfcomm_server {
+diff --git a/subsys/bluetooth/host/classic/hfp_ag.c b/subsys/bluetooth/host/classic/hfp_ag.c
+index b8beba7f39e..b418543a89a 100644
+--- a/subsys/bluetooth/host/classic/hfp_ag.c
++++ b/subsys/bluetooth/host/classic/hfp_ag.c
+@@ -31,8 +31,13 @@
+ #include <zephyr/logging/log.h>
+ LOG_MODULE_REGISTER(bt_hfp_ag);
+ 
++#define HFP_AG_FIRST_AT_TIMEOUT K_SECONDS(5)
++
+ typedef int (*bt_hfp_ag_parse_command_t)(struct bt_hfp_ag *ag, struct net_buf *buf);
+ 
++static int hfp_ag_request_authentication(struct bt_conn *conn);
++static int hfp_ag_enable_encryption(struct bt_conn *conn);
++
+ struct bt_hfp_ag_at_cmd_handler {
+ 	const char *cmd;
+ 	bt_hfp_ag_parse_command_t handler;
+@@ -301,6 +306,45 @@ static struct bt_hfp_ag_call *get_new_call(struct bt_hfp_ag *ag, const char *num
+ 	return NULL;
+ }
+ 
++static void hfp_ag_first_at_timeout(struct k_work *work)
++{
++	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
++	struct bt_hfp_ag *ag = CONTAINER_OF(dwork, struct bt_hfp_ag, first_at_timeout_work);
++	struct bt_conn *conn = ag->acl_conn;
++
++	if (atomic_test_bit(ag->flags, BT_HFP_AG_1ST_AT_RECV) ||
++	    ag->state != BT_HFP_CONFIG) {
++		return;
++	}
++
++	if (!ag->first_at_retry_done) {
++		int err;
++
++		ag->first_at_retry_done = true;
++		LOG_WRN("No AT+BRSF after RFCOMM connect; retrying HFP after BR/EDR security");
++
++		err = hfp_ag_request_authentication(conn);
++		if (err != 0) {
++			LOG_WRN("BR/EDR authentication request failed during HFP retry: %d", err);
++		}
++
++		err = hfp_ag_enable_encryption(conn);
++		if (err != 0) {
++			LOG_WRN("Encryption request failed during HFP retry: %d", err);
++		}
++
++		(void)bt_rfcomm_dlc_disconnect(&ag->rfcomm_dlc);
++		return;
++	}
++
++	LOG_WRN("No AT+BRSF received after HFP retry; closing HFP ACL");
++
++	(void)bt_rfcomm_dlc_disconnect(&ag->rfcomm_dlc);
++	if (conn != NULL) {
++		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
++	}
++}
++
+ static int get_none_released_calls(struct bt_hfp_ag *ag)
+ {
+ 	struct bt_hfp_ag_call *call;
+@@ -3639,7 +3683,8 @@ static void hfp_ag_connected(struct bt_rfcomm_dlc *dlc)
+ 
+ 	bt_hfp_ag_set_state(ag, BT_HFP_CONFIG);
+ 
+-	LOG_DBG("AG %p", ag);
++	LOG_INF("HF RFCOMM connected, waiting for AT+BRSF");
++	k_work_reschedule(&ag->first_at_timeout_work, HFP_AG_FIRST_AT_TIMEOUT);
+ }
+ 
+ static struct bt_ag_tx *ag_get_tx(struct bt_hfp_ag *ag, sys_slist_t *list)
+@@ -3662,6 +3707,7 @@ static void hfp_ag_disconnected(struct bt_rfcomm_dlc *dlc)
+ 	struct bt_ag_tx *tx;
+ 	struct bt_hfp_ag_call *call;
+ 
++	k_work_cancel_delayable(&ag->first_at_timeout_work);
+ 	k_work_cancel_delayable(&ag->tx_work);
+ 
+ 	tx = ag_get_tx(ag, &ag->tx_pending);
+@@ -3701,7 +3747,7 @@ static void hfp_ag_disconnected(struct bt_rfcomm_dlc *dlc)
+ 
+ 	ag->acl_conn = NULL;
+ 
+-	LOG_DBG("AG %p", ag);
++	LOG_INF("HF RFCOMM disconnected");
+ }
+ 
+ static void hfp_ag_preprocess_at_cmd(struct bt_hfp_ag *ag)
+@@ -3756,7 +3802,9 @@ static void hfp_ag_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
+ 	int err = -ENOEXEC;
+ 
+ 	LOG_HEXDUMP_DBG(data, len, "Received:");
++	LOG_INF("HF AT RX: %.*s", (int)len, data);
+ 
++	k_work_cancel_delayable(&ag->first_at_timeout_work);
+ 	hfp_ag_preprocess_at_cmd(ag);
+ 
+ 	for (uint32_t index = 0; index < ARRAY_SIZE(cmd_handlers); index++) {
+@@ -4053,6 +4101,66 @@ static void bt_ag_slc_work(struct k_work *work)
+ 	}
+ }
+ 
++static int hfp_ag_enable_encryption(struct bt_conn *conn)
++{
++	struct bt_hci_cp_set_conn_encrypt *cp;
++	struct net_buf *buf;
++	uint16_t handle;
++	int err;
++
++	err = bt_hci_get_conn_handle(conn, &handle);
++	if (err != 0) {
++		return err;
++	}
++
++	buf = bt_hci_cmd_alloc(K_SECONDS(1));
++	if (buf == NULL) {
++		return -ENOMEM;
++	}
++
++	cp = net_buf_add(buf, sizeof(*cp));
++	cp->handle = sys_cpu_to_le16(handle);
++	cp->encrypt = 0x01;
++
++	err = bt_hci_cmd_send_sync(BT_HCI_OP_SET_CONN_ENCRYPT, buf, NULL);
++	if (err != 0) {
++		LOG_WRN("Set Connection Encryption before HFP RFCOMM failed: %d", err);
++		return err;
++	}
++
++	LOG_INF("Set Connection Encryption before HFP RFCOMM");
++	return 0;
++}
++
++static int hfp_ag_request_authentication(struct bt_conn *conn)
++{
++	struct bt_hci_cp_auth_requested *cp;
++	struct net_buf *buf;
++	uint16_t handle;
++	int err;
++
++	err = bt_hci_get_conn_handle(conn, &handle);
++	if (err != 0) {
++		return err;
++	}
++
++	buf = bt_hci_cmd_alloc(K_SECONDS(1));
++	if (buf == NULL) {
++		return -ENOMEM;
++	}
++
++	cp = net_buf_add(buf, sizeof(*cp));
++	cp->handle = sys_cpu_to_le16(handle);
++
++	err = bt_hci_cmd_send_sync(BT_HCI_OP_AUTH_REQUESTED, buf, NULL);
++	if (err != 0) {
++		return err;
++	}
++
++	LOG_INF("BR/EDR authentication requested before HFP RFCOMM retry");
++	return 0;
++}
++
+ #define HFP_SDP_FEAT_MASK GENMASK(4, 0)
+ 
+ static uint8_t bt_hfp_ag_discover_cb(struct bt_conn *conn, struct bt_sdp_client_result *result,
+@@ -4060,6 +4168,7 @@ static uint8_t bt_hfp_ag_discover_cb(struct bt_conn *conn, struct bt_sdp_client_
+ {
+ 	size_t index;
+ 	struct bt_hfp_ag *ag;
++	uint16_t rfcomm_channel;
+ 	int err;
+ 
+ 	index = (size_t)bt_conn_index(conn);
+@@ -4078,6 +4187,19 @@ static uint8_t bt_hfp_ag_discover_cb(struct bt_conn *conn, struct bt_sdp_client_
+ 		LOG_ERR("Failed to get HF profile version");
+ 		goto failed;
+ 	}
++
++	err = bt_sdp_get_proto_param(result->resp_buf, BT_SDP_PROTO_RFCOMM, &rfcomm_channel);
++	if (err != 0) {
++		LOG_ERR("Failed to get HF RFCOMM channel");
++		goto failed;
++	}
++	if (rfcomm_channel == 0U || rfcomm_channel > 30U) {
++		LOG_ERR("Invalid HF RFCOMM channel %u", rfcomm_channel);
++		goto failed;
++	}
++	ag->hf_rfcomm_channel = (uint8_t)rfcomm_channel;
++	LOG_INF("HF SDP RFCOMM channel %u", ag->hf_rfcomm_channel);
++
+ 	err = bt_sdp_get_features(result->resp_buf, &ag->hf_sdp_features);
+ 	if (err != 0) {
+ 		LOG_ERR("Failed to get HF feature");
+@@ -4108,7 +4230,29 @@ static uint8_t bt_hfp_ag_discover_cb(struct bt_conn *conn, struct bt_sdp_client_
+ 		ag->hf_features = ag->hf_sdp_features & HFP_SDP_FEAT_MASK;
+ 	}
+ 
++	/* Only open the RFCOMM DLC ourselves for AG-initiated connections.
++	 * On an inbound (HF-initiated) connection the DLC was already
++	 * accepted by hfp_ag_accept() and is being established by the peer;
++	 * calling bt_rfcomm_dlc_connect() on it again would re-init the live
++	 * DLC (rfcomm_dlc_init) and corrupt the session DLC list into a
++	 * self-cycle, which later hangs the RX thread forever inside
++	 * rfcomm_dlcs_lookup_dlci() (seen as a total console freeze right
++	 * after the SDP exchange on HF reconnect).
++	 */
++	if (ag->rfcomm_dlc.session == NULL) {
++		err = bt_rfcomm_dlc_connect(conn, &ag->rfcomm_dlc, ag->hf_rfcomm_channel);
++		if (err != 0) {
++			LOG_ERR("Failed to connect HF RFCOMM channel %u: %d",
++				ag->hf_rfcomm_channel, err);
++			goto failed;
++		}
++		bt_hfp_ag_set_state(ag, BT_HFP_CONNECTING);
++	} else {
++		LOG_INF("HF RFCOMM DLC already established (inbound), not reconnecting");
++	}
++
+ 	atomic_set_bit(ag->flags, BT_HFP_AG_RECORD_FOUND);
++
+ failed:
+ 	atomic_set_bit(ag->flags, BT_HFP_AG_DISCOVER_DONE);
+ 	k_work_submit(&ag->slc_work);
+@@ -4172,7 +4316,7 @@ static struct bt_hfp_ag *hfp_ag_create(struct bt_conn *conn)
+ 	k_sem_init(&ag->lock, 1, 1);
+ 
+ 	ag->rfcomm_dlc.ops = &ops;
+-	ag->rfcomm_dlc.mtu = BT_HFP_MAX_MTU;
++	ag->rfcomm_dlc.mtu = BT_HFP_AG_RFCOMM_MTU;
+ 
+ 	/* Set the supported features*/
+ 	ag->ag_features = BT_HFP_AG_SUPPORTED_FEATURES;
+@@ -4225,6 +4369,7 @@ static struct bt_hfp_ag *hfp_ag_create(struct bt_conn *conn)
+ 	ag->selected_codec_id = BT_HFP_AG_CODEC_CVSD;
+ 
+ 	k_work_init(&ag->slc_work, bt_ag_slc_work);
++	k_work_init_delayable(&ag->first_at_timeout_work, hfp_ag_first_at_timeout);
+ 
+ 	/* Init delay work */
+ 	k_work_init_delayable(&ag->tx_work, bt_ag_tx_work);
+@@ -4237,7 +4382,6 @@ static struct bt_hfp_ag *hfp_ag_create(struct bt_conn *conn)
+ int bt_hfp_ag_connect(struct bt_conn *conn, struct bt_hfp_ag **ag, uint8_t channel)
+ {
+ 	struct bt_hfp_ag *new_ag;
+-	int err;
+ 
+ 	LOG_DBG("");
+ 
+@@ -4254,16 +4398,9 @@ int bt_hfp_ag_connect(struct bt_conn *conn, struct bt_hfp_ag **ag, uint8_t chann
+ 		return -ECONNREFUSED;
+ 	}
+ 
+-	err = bt_rfcomm_dlc_connect(conn, &new_ag->rfcomm_dlc, channel);
+-	if (err != 0) {
+-		(void)memset(new_ag, 0, sizeof(*new_ag));
+-		*ag = NULL;
+-	} else {
+-		*ag = new_ag;
+-		bt_hfp_ag_set_state(*ag, BT_HFP_CONNECTING);
+-	}
++	*ag = new_ag;
+ 
+-	return err;
++	return 0;
+ }
+ 
+ int bt_hfp_ag_disconnect(struct bt_hfp_ag *ag)
+diff --git a/subsys/bluetooth/host/classic/hfp_ag_internal.h b/subsys/bluetooth/host/classic/hfp_ag_internal.h
+index 4e322f7fae9..ace5b2ef351 100644
+--- a/subsys/bluetooth/host/classic/hfp_ag_internal.h
++++ b/subsys/bluetooth/host/classic/hfp_ag_internal.h
+@@ -281,6 +281,7 @@ struct bt_hfp_ag {
+ 	/* AG profile information */
+ 	uint16_t hf_sdp_version;
+ 	uint16_t hf_sdp_features;
++	uint8_t hf_rfcomm_channel;
+ 
+ 	/* operator */
+ 	uint8_t mode;
+@@ -306,6 +307,8 @@ struct bt_hfp_ag {
+ 
+ 	/* SCL work */
+ 	struct k_work slc_work;
++	struct k_work_delayable first_at_timeout_work;
++	bool first_at_retry_done;
+ 	int ack_err;
+ 
+ 	/* HFP TX pending */
+diff --git a/subsys/bluetooth/host/classic/hfp_hf.c b/subsys/bluetooth/host/classic/hfp_hf.c
+index 5fa024969ec..439e5433c1c 100644
+--- a/subsys/bluetooth/host/classic/hfp_hf.c
++++ b/subsys/bluetooth/host/classic/hfp_hf.c
+@@ -32,6 +32,11 @@
+ #include <zephyr/logging/log.h>
+ LOG_MODULE_REGISTER(bt_hfp_hf);
+ 
++#define HFP_HF_FIRST_AT_TIMEOUT K_SECONDS(5)
++
++static int hfp_hf_request_authentication(struct bt_conn *conn);
++static int hfp_hf_enable_encryption(struct bt_conn *conn);
++
+ #define MAX_IND_STR_LEN 17
+ 
+ #define HFP_HF_INDICATOR_INVALID -1
+@@ -2379,6 +2384,45 @@ static int slc_init_start(struct bt_hfp_hf *hf)
+ 	return err;
+ }
+ 
++static void hfp_hf_first_at_timeout(struct k_work *work)
++{
++	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
++	struct bt_hfp_hf *hf = CONTAINER_OF(dwork, struct bt_hfp_hf, first_at_timeout_work);
++	struct bt_conn *conn = hf->acl;
++
++	if (atomic_test_bit(hf->flags, BT_HFP_HF_FLAG_CONNECTED) ||
++	    !atomic_test_bit(hf->flags, BT_HFP_HF_FLAG_INITIATING)) {
++		return;
++	}
++
++	if (!hf->first_at_retry_done) {
++		int err;
++
++		hf->first_at_retry_done = true;
++		LOG_WRN("No AG response to AT+BRSF; retrying HFP after BR/EDR security");
++
++		err = hfp_hf_request_authentication(conn);
++		if (err != 0) {
++			LOG_WRN("BR/EDR authentication request failed during HFP retry: %d", err);
++		}
++
++		err = hfp_hf_enable_encryption(conn);
++		if (err != 0) {
++			LOG_WRN("Encryption request failed during HFP retry: %d", err);
++		}
++
++		(void)bt_rfcomm_dlc_disconnect(&hf->rfcomm_dlc);
++		return;
++	}
++
++	LOG_WRN("No AG response after HFP retry; closing HFP ACL");
++
++	(void)bt_rfcomm_dlc_disconnect(&hf->rfcomm_dlc);
++	if (conn != NULL) {
++		(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
++	}
++}
++
+ int hf_slc_establish(struct bt_hfp_hf *hf)
+ {
+ 	int err;
+@@ -2394,6 +2438,8 @@ int hf_slc_establish(struct bt_hfp_hf *hf)
+ 		return err;
+ 	}
+ 
++	k_work_reschedule(&hf->first_at_timeout_work, HFP_HF_FIRST_AT_TIMEOUT);
++
+ 	return 0;
+ }
+ 
+@@ -4261,6 +4307,7 @@ static void hfp_hf_disconnected(struct bt_rfcomm_dlc *dlc)
+ 
+ 	k_work_cancel(&hf->work);
+ 	k_work_cancel_delayable(&hf->deferred_work);
++	k_work_cancel_delayable(&hf->first_at_timeout_work);
+ 	hf->acl = NULL;
+ }
+ 
+@@ -4268,6 +4315,8 @@ static void hfp_hf_recv(struct bt_rfcomm_dlc *dlc, struct net_buf *buf)
+ {
+ 	struct bt_hfp_hf *hf = CONTAINER_OF(dlc, struct bt_hfp_hf, rfcomm_dlc);
+ 
++	k_work_cancel_delayable(&hf->first_at_timeout_work);
++
+ 	atomic_set_bit(hf->flags, BT_HFP_HF_FLAG_RX_ONGOING);
+ 	if (at_parse_input(&hf->at, buf) < 0) {
+ 		LOG_ERR("Parsing failed");
+@@ -4443,6 +4492,8 @@ static struct bt_hfp_hf *hfp_hf_create(struct bt_conn *conn)
+ 
+ 	k_work_init_delayable(&hf->deferred_work, bt_hf_deferred_work);
+ 
++	k_work_init_delayable(&hf->first_at_timeout_work, hfp_hf_first_at_timeout);
++
+ 	ARRAY_FOR_EACH(hf->ind_table, i) {
+ 		hf->ind_table[i] = HFP_HF_INDICATOR_INVALID;
+ 	}
+@@ -4563,6 +4614,66 @@ int bt_hfp_hf_register(struct bt_hfp_hf_cb *cb)
+ 	return 0;
+ }
+ 
++static int hfp_hf_enable_encryption(struct bt_conn *conn)
++{
++	struct bt_hci_cp_set_conn_encrypt *cp;
++	struct net_buf *buf;
++	uint16_t handle;
++	int err;
++
++	err = bt_hci_get_conn_handle(conn, &handle);
++	if (err != 0) {
++		return err;
++	}
++
++	buf = bt_hci_cmd_alloc(K_SECONDS(1));
++	if (buf == NULL) {
++		return -ENOMEM;
++	}
++
++	cp = net_buf_add(buf, sizeof(*cp));
++	cp->handle = sys_cpu_to_le16(handle);
++	cp->encrypt = 0x01;
++
++	err = bt_hci_cmd_send_sync(BT_HCI_OP_SET_CONN_ENCRYPT, buf, NULL);
++	if (err != 0) {
++		LOG_WRN("Set Connection Encryption before HFP RFCOMM failed: %d", err);
++		return err;
++	}
++
++	LOG_INF("Set Connection Encryption before HFP RFCOMM");
++	return 0;
++}
++
++static int hfp_hf_request_authentication(struct bt_conn *conn)
++{
++	struct bt_hci_cp_auth_requested *cp;
++	struct net_buf *buf;
++	uint16_t handle;
++	int err;
++
++	err = bt_hci_get_conn_handle(conn, &handle);
++	if (err != 0) {
++		return err;
++	}
++
++	buf = bt_hci_cmd_alloc(K_SECONDS(1));
++	if (buf == NULL) {
++		return -ENOMEM;
++	}
++
++	cp = net_buf_add(buf, sizeof(*cp));
++	cp->handle = sys_cpu_to_le16(handle);
++
++	err = bt_hci_cmd_send_sync(BT_HCI_OP_AUTH_REQUESTED, buf, NULL);
++	if (err != 0) {
++		return err;
++	}
++
++	LOG_INF("BR/EDR authentication requested before HFP RFCOMM retry");
++	return 0;
++}
++
+ int bt_hfp_hf_connect(struct bt_conn *conn, struct bt_hfp_hf **hf, uint8_t channel)
+ {
+ 	struct bt_hfp_hf *new_hf;
+diff --git a/subsys/bluetooth/host/classic/hfp_hf_internal.h b/subsys/bluetooth/host/classic/hfp_hf_internal.h
+index 26b9b90ae4b..e38cae4445d 100644
+--- a/subsys/bluetooth/host/classic/hfp_hf_internal.h
++++ b/subsys/bluetooth/host/classic/hfp_hf_internal.h
+@@ -253,6 +253,10 @@ struct bt_hfp_hf {
+ 
+ 	struct k_work_delayable deferred_work;
+ 
++	/* First-AT-response timeout / security retry (AirPods interop) */
++	struct k_work_delayable first_at_timeout_work;
++	bool first_at_retry_done;
++
+ 	/* calls */
+ 	struct bt_hfp_hf_call calls[CONFIG_BT_HFP_HF_MAX_CALLS];
+ 
+diff --git a/subsys/bluetooth/host/classic/hfp_internal.h b/subsys/bluetooth/host/classic/hfp_internal.h
+index c73e2edbd23..a5c6155b483 100644
+--- a/subsys/bluetooth/host/classic/hfp_internal.h
++++ b/subsys/bluetooth/host/classic/hfp_internal.h
+@@ -19,6 +19,7 @@
+ 
+ #define BT_HFP_MAX_MTU       (BT_L2CAP_RX_MTU - BT_RFCOMM_HDR_MAX_SIZE - BT_RFCOMM_FCS_SIZE)
+ #define BT_HF_CLIENT_MAX_PDU BT_HFP_MAX_MTU
++#define BT_HFP_AG_RFCOMM_MTU 256
+ 
+ /* HFP AG Features */
+ #define BT_HFP_AG_FEATURE_3WAY_CALL       0x00000001 /* Three-way calling */
+diff --git a/subsys/bluetooth/host/classic/rfcomm.c b/subsys/bluetooth/host/classic/rfcomm.c
+index e0fe6e6a482..5c201327ebf 100644
+--- a/subsys/bluetooth/host/classic/rfcomm.c
++++ b/subsys/bluetooth/host/classic/rfcomm.c
+@@ -38,8 +38,8 @@ LOG_MODULE_REGISTER(bt_rfcomm);
+ #define RFCOMM_DEFAULT_MTU	127
+ 
+ #define RFCOMM_MAX_CREDITS		(BT_BUF_ACL_RX_COUNT - 1)
+-#define RFCOMM_CREDITS_THRESHOLD	(RFCOMM_MAX_CREDITS / 2)
+-#define RFCOMM_DEFAULT_CREDIT		RFCOMM_MAX_CREDITS
++#define RFCOMM_DEFAULT_CREDIT		MIN(RFCOMM_MAX_CREDITS, 7)
++#define RFCOMM_CREDITS_THRESHOLD	(RFCOMM_DEFAULT_CREDIT / 2)
+ 
+ #define RFCOMM_CONN_TIMEOUT     K_SECONDS(60)
+ #define RFCOMM_DISC_TIMEOUT     K_SECONDS(20)
+@@ -897,10 +897,6 @@ static void rfcomm_dlc_connected(struct bt_rfcomm_dlc *dlc)
+ 
+ 	k_fifo_init(&dlc->tx_queue);
+ 	k_work_init(&dlc->tx_work, rfcomm_dlc_tx_worker);
+-
+-	if (dlc->ops && dlc->ops->connected) {
+-		dlc->ops->connected(dlc);
+-	}
+ }
+ 
+ enum security_result {
+@@ -1061,6 +1057,9 @@ static int rfcomm_send_pn(struct bt_rfcomm_dlc *dlc, uint8_t cr)
+ 	pn->ack_timer = 0U;
+ 	pn->priority = 0U;
+ 
++	LOG_INF("RFCOMM PN tx: dlci %u cfc 0x%02x mtu %u credits %u cr %u",
++		pn->dlci, pn->flow_ctrl, dlc->mtu, pn->credits, cr);
++
+ 	fcs = rfcomm_calc_fcs(BT_RFCOMM_FCS_LEN_UIH, buf->data);
+ 	net_buf_add_u8(buf, fcs);
+ 
+@@ -1221,6 +1220,14 @@ static void rfcomm_handle_msc(struct bt_rfcomm_session *session,
+ 	}
+ 
+ 	rfcomm_send_msc(dlc, BT_RFCOMM_MSG_RESP_CR, msc->v24_signal);
++	LOG_INF("RFCOMM MSC rx: dlci %u v24 0x%02x cr %u", dlci, msc->v24_signal, cr);
++
++	if (!dlc->remote_msc) {
++		dlc->remote_msc = 1U;
++		if (dlc->ops && dlc->ops->connected) {
++			dlc->ops->connected(dlc);
++		}
++	}
+ }
+ 
+ static void rfcomm_handle_rls(struct bt_rfcomm_session *session,
+@@ -1298,6 +1305,9 @@ static void rfcomm_handle_pn(struct bt_rfcomm_session *session,
+ 	struct bt_rfcomm_pn *pn = (void *)buf->data;
+ 	struct bt_rfcomm_dlc *dlc;
+ 
++	LOG_INF("RFCOMM PN rx: dlci %u cfc 0x%02x mtu %u credits %u cr %u",
++		pn->dlci, pn->flow_ctrl, sys_le16_to_cpu(pn->mtu), pn->credits, cr);
++
+ 	dlc = rfcomm_dlcs_lookup_dlci(session->dlcs, pn->dlci);
+ 	if (!dlc) {
+ 		/*  Ignore if it is a response */
+@@ -1524,7 +1534,10 @@ static void rfcomm_handle_data(struct bt_rfcomm_session *session,
+ 			LOG_WRN("Data recvd is invalid");
+ 			return;
+ 		}
+-		rfcomm_dlc_tx_give_credits(dlc, net_buf_pull_u8(buf));
++		uint8_t credits = net_buf_pull_u8(buf);
++
++		LOG_INF("RFCOMM credit rx: dlci %u credits %u", dlci, credits);
++		rfcomm_dlc_tx_give_credits(dlc, credits);
+ 	}
+ 
+ 	if (buf->len > BT_RFCOMM_FCS_SIZE) {

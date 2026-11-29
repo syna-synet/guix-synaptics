@@ -1,0 +1,260 @@
+diff --git a/drivers/sensor/tdk/icm45686/icm45686.c b/drivers/sensor/tdk/icm45686/icm45686.c
+index 52ac2ce652b..c5fe3ce4c0e 100644
+--- a/drivers/sensor/tdk/icm45686/icm45686.c
++++ b/drivers/sensor/tdk/icm45686/icm45686.c
+@@ -53,6 +53,16 @@ void inv_sleep_us(uint32_t us)
+ 	k_usleep(us);
+ }
+ 
++static uint32_t icm45686_hal_serif_type(enum icm45686_bus_type bus_type)
++{
++	if (bus_type == ICM45686_BUS_SPI) {
++		return UI_SPI4;
++	}
++
++	/* The vendor HAL has no dedicated I3C enum; use the I2C-style register path. */
++	return UI_I2C;
++}
++
+ static int icm45686_sample_fetch(const struct device *dev, enum sensor_channel chan)
+ {
+ 	int err;
+@@ -327,6 +337,11 @@ static int icm45686_init(const struct device *dev)
+ {
+ 	struct icm45686_data *data = dev->data;
+ 	const struct icm45686_config *cfg = dev->config;
++	uint8_t int_status0 = 0;
++	uint8_t int_status1 = 0;
++	uint8_t pwr_mgmt0 = 0;
++	uint8_t accel_config0 = 0;
++	uint8_t gyro_config0 = 0;
+ 	uint8_t read_val = 0;
+ 	int err;
+ 
+@@ -334,7 +349,7 @@ static int icm45686_init(const struct device *dev)
+ 	data->driver.transport.context = (struct device *)dev;
+ 	data->driver.transport.read_reg = inv_io_hal_read_reg;
+ 	data->driver.transport.write_reg = inv_io_hal_write_reg;
+-	data->driver.transport.serif_type = data->bus.rtio.type;
++	data->driver.transport.serif_type = icm45686_hal_serif_type(data->bus.rtio.type);
+ 	data->driver.transport.sleep_us = inv_sleep_us;
+ 
+ #if CONFIG_SPI_RTIO
+@@ -377,6 +392,69 @@ static int icm45686_init(const struct device *dev)
+ 		return err;
+ 	}
+ 
++	if (read_val != INV_IMU_WHOAMI) {
++		LOG_ERR("Unexpected WHO_AM_I 0x%02x (expected 0x%02x)", read_val, INV_IMU_WHOAMI);
++		return -EINVAL;
++	}
++
++	if (data->bus.rtio.type == ICM45686_BUS_I3C) {
++		sifs_i3c_stc_cfg_t sifs_i3c_stc_cfg;
++		ipreg_sys2_reg_123_t ipreg_sys2_reg_123;
++		ipreg_sys1_reg_166_t ipreg_sys1_reg_166;
++
++		/*
++		 * On the I3C path the part can expose 0x8000 sentinel samples until the
++		 * I3C STC path is disabled and the UI source control path is routed
++		 * through the interpolator/FIR chain.
++		 */
++		err = icm456xx_read_reg(&data->driver, SIFS_I3C_STC_CFG, 1,
++					 (uint8_t *)&sifs_i3c_stc_cfg);
++		if (err < 0) {
++			LOG_ERR("Failed to read I3C STC config: %d", err);
++			return err;
++		}
++
++		sifs_i3c_stc_cfg.i3c_stc_mode = INV_IMU_DISABLE;
++		err = icm456xx_write_reg(&data->driver, SIFS_I3C_STC_CFG, 1,
++					  (uint8_t *)&sifs_i3c_stc_cfg);
++		if (err < 0) {
++			LOG_ERR("Failed to disable I3C STC mode: %d", err);
++			return err;
++		}
++
++		err = icm456xx_read_reg(&data->driver, IPREG_SYS2_REG_123, 1,
++					 (uint8_t *)&ipreg_sys2_reg_123);
++		if (err < 0) {
++			LOG_ERR("Failed to read accel source control: %d", err);
++			return err;
++		}
++
++		ipreg_sys2_reg_123.accel_src_ctrl =
++			IPREG_SYS2_REG_123_ACCEL_SRC_CTRL_INTERPOLATOR_ON_FIR_ON;
++		err = icm456xx_write_reg(&data->driver, IPREG_SYS2_REG_123, 1,
++					  (uint8_t *)&ipreg_sys2_reg_123);
++		if (err < 0) {
++			LOG_ERR("Failed to set accel source control: %d", err);
++			return err;
++		}
++
++		err = icm456xx_read_reg(&data->driver, IPREG_SYS1_REG_166, 1,
++					 (uint8_t *)&ipreg_sys1_reg_166);
++		if (err < 0) {
++			LOG_ERR("Failed to read gyro source control: %d", err);
++			return err;
++		}
++
++		ipreg_sys1_reg_166.gyro_src_ctrl =
++			IPREG_SYS1_REG_166_GYRO_SRC_CTRL_INTERPOLATOR_ON_FIR_ON;
++		err = icm456xx_write_reg(&data->driver, IPREG_SYS1_REG_166, 1,
++					  (uint8_t *)&ipreg_sys1_reg_166);
++		if (err < 0) {
++			LOG_ERR("Failed to set gyro source control: %d", err);
++			return err;
++		}
++	}
++
+ 	/* Sensor Configuration */
+ 	err = icm456xx_set_accel_mode(&data->driver, cfg->settings.accel.pwr_mode);
+ 	if (err < 0) {
+@@ -468,6 +546,38 @@ static int icm45686_init(const struct device *dev)
+ 		return err;
+ 	}
+ #endif
++	err = icm456xx_read_reg(&data->driver, PWR_MGMT0, 1, &pwr_mgmt0);
++	if (err < 0) {
++		LOG_ERR("Failed to read back PWR_MGMT0: %d", err);
++		return err;
++	}
++
++	err = icm456xx_read_reg(&data->driver, ACCEL_CONFIG0, 1, &accel_config0);
++	if (err < 0) {
++		LOG_ERR("Failed to read back ACCEL_CONFIG0: %d", err);
++		return err;
++	}
++
++	err = icm456xx_read_reg(&data->driver, GYRO_CONFIG0, 1, &gyro_config0);
++	if (err < 0) {
++		LOG_ERR("Failed to read back GYRO_CONFIG0: %d", err);
++		return err;
++	}
++
++	err = icm456xx_read_reg(&data->driver, INT1_STATUS0, 1, &int_status0);
++	if (err < 0) {
++		LOG_ERR("Failed to read back INT1_STATUS0: %d", err);
++		return err;
++	}
++
++	err = icm456xx_read_reg(&data->driver, INT1_STATUS1, 1, &int_status1);
++	if (err < 0) {
++		LOG_ERR("Failed to read back INT1_STATUS1: %d", err);
++		return err;
++	}
++
++	LOG_INF("ICM45686 cfg: pwr=0x%02x accel=0x%02x gyro=0x%02x st0=0x%02x st1=0x%02x",
++		pwr_mgmt0, accel_config0, gyro_config0, int_status0, int_status1);
+ 	LOG_DBG("Init OK");
+ 
+ 	return 0;
+@@ -530,6 +640,7 @@ static int icm45686_init(const struct device *dev)
+ 			.ctx = &icm45686_rtio_ctx_##inst, \
+ 			COND_CODE_1(DT_INST_ON_BUS(inst, i3c), \
+ 				(.type = ICM45686_BUS_I3C, \
++				 .i3c.bus = DEVICE_DT_GET(DT_INST_BUS(inst)), \
+ 				 .i3c.id = I3C_DEVICE_ID_DT_INST(inst),), \
+ 			(COND_CODE_1(DT_INST_ON_BUS(inst, i2c), \
+ 				(.type = ICM45686_BUS_I2C), ()))) \
+diff --git a/drivers/sensor/tdk/icm45686/icm45686_bus.c b/drivers/sensor/tdk/icm45686/icm45686_bus.c
+index a3e37fc3182..29ae8ee90c5 100644
+--- a/drivers/sensor/tdk/icm45686/icm45686_bus.c
++++ b/drivers/sensor/tdk/icm45686/icm45686_bus.c
+@@ -5,8 +5,21 @@
+  * SPDX-License-Identifier: Apache-2.0
+  */
+ 
++#include <string.h>
++
+ #include "icm45686_bus.h"
+ 
++#if DT_HAS_COMPAT_ON_BUS_STATUS_OKAY(invensense_icm45686, i3c)
++static struct i3c_device_desc *icm45686_i3c_desc_from_bus(const struct icm45686_bus *bus)
++{
++	if (bus->rtio.i3c.desc != NULL) {
++		return bus->rtio.i3c.desc;
++	}
++
++	return i3c_device_find(bus->rtio.i3c.bus, &bus->rtio.i3c.id);
++}
++#endif
++
+ int icm45686_prep_reg_read_rtio_async(const struct icm45686_bus *bus, uint8_t reg, uint8_t *buf,
+ 				      size_t size, struct rtio_sqe **out)
+ {
+@@ -78,6 +91,19 @@ int icm45686_prep_reg_write_rtio_async(const struct icm45686_bus *bus, uint8_t r
+ 
+ int icm45686_reg_read_rtio(const struct icm45686_bus *bus, uint8_t start, uint8_t *buf, int size)
+ {
++#if DT_HAS_COMPAT_ON_BUS_STATUS_OKAY(invensense_icm45686, i3c)
++	if (bus->rtio.type == ICM45686_BUS_I3C) {
++		struct i3c_device_desc *desc = icm45686_i3c_desc_from_bus(bus);
++		uint8_t reg = start & 0x7f;
++
++		if (desc == NULL) {
++			return -ENODEV;
++		}
++
++		return i3c_write_read(desc, &reg, sizeof(reg), buf, size);
++	}
++#endif
++
+ 	struct rtio *ctx = bus->rtio.ctx;
+ 	struct rtio_cqe *cqe;
+ 	int ret;
+@@ -106,6 +132,26 @@ int icm45686_reg_read_rtio(const struct icm45686_bus *bus, uint8_t start, uint8_
+ int icm45686_reg_write_rtio(const struct icm45686_bus *bus, uint8_t reg, const uint8_t *buf,
+ 			    int size)
+ {
++#if DT_HAS_COMPAT_ON_BUS_STATUS_OKAY(invensense_icm45686, i3c)
++	if (bus->rtio.type == ICM45686_BUS_I3C) {
++		struct i3c_device_desc *desc = icm45686_i3c_desc_from_bus(bus);
++		uint8_t tx_buf[8];
++
++		if (desc == NULL) {
++			return -ENODEV;
++		}
++
++		if ((size < 0) || (size > (int)(sizeof(tx_buf) - 1))) {
++			return -EINVAL;
++		}
++
++		tx_buf[0] = reg;
++		memcpy(&tx_buf[1], buf, size);
++
++		return i3c_write(desc, tx_buf, size + 1);
++	}
++#endif
++
+ 	struct rtio *ctx = bus->rtio.ctx;
+ 	struct rtio_cqe *cqe;
+ 	int ret;
+diff --git a/drivers/sensor/tdk/icm45686/icm45686_bus.h b/drivers/sensor/tdk/icm45686/icm45686_bus.h
+index 7187656b5f4..4ce84ca32b5 100644
+--- a/drivers/sensor/tdk/icm45686/icm45686_bus.h
++++ b/drivers/sensor/tdk/icm45686/icm45686_bus.h
+@@ -26,6 +26,7 @@ struct icm45686_bus {
+ /** Required to support In-band Interrupts */
+ #if DT_HAS_COMPAT_ON_BUS_STATUS_OKAY(invensense_icm45686, i3c)
+ 		struct {
++			const struct device *bus;
+ 			struct i3c_device_desc *desc;
+ 			const struct i3c_device_id id;
+ 		} i3c;
+diff --git a/drivers/sensor/tdk/icm45686/icm45686_stream.c b/drivers/sensor/tdk/icm45686/icm45686_stream.c
+index 5ebf8b924e0..f33bf839d31 100644
+--- a/drivers/sensor/tdk/icm45686/icm45686_stream.c
++++ b/drivers/sensor/tdk/icm45686/icm45686_stream.c
+@@ -564,9 +564,8 @@ int icm45686_stream_init(const struct device *dev)
+ #if DT_HAS_COMPAT_ON_BUS_STATUS_OKAY(invensense_icm45686, i3c)
+ 		/** I3C devices use IBI only if no GPIO INT pin is defined. */
+ 	} else if (data->bus.rtio.type == ICM45686_BUS_I3C) {
+-		const struct i3c_iodev_data *iodev_data = data->bus.rtio.iodev->data;
+-
+-		data->bus.rtio.i3c.desc = i3c_device_find(iodev_data->bus, &data->bus.rtio.i3c.id);
++		data->bus.rtio.i3c.desc = i3c_device_find(data->bus.rtio.i3c.bus,
++							 &data->bus.rtio.i3c.id);
+ 		if (data->bus.rtio.i3c.desc == NULL) {
+ 			LOG_ERR("Failed to find I3C device");
+ 			return -ENODEV;
