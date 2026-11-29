@@ -86,7 +86,7 @@ treats dotted pairs as self-quoting, and a bare unquoted list of
   (let ((pairs-gexp
          (input-tuples->gexp
           (map (lambda (entry)
-                 (cons (car entry)
+                 (list (car entry)
                        (gexp-input
                         (if (package? (cdr entry))
                             (package-source (cdr entry))
