@@ -333,9 +333,13 @@ OLD-LEN bytes of the original."
             (tc  (assoc-ref %build-inputs "torq-compiler-ws"))
             (iree (assoc-ref %build-inputs "torq-iree-ws"))
             (flatcc (assoc-ref %build-inputs "torq-flatcc-ws"))
-            ;; 3-tuple input: name:output (label convention of
-            ;; (add-input-labels)).
-            (rel (assoc-ref %build-inputs "torq-compiler:release"))
+            ;; 3-tuple input: in the pinned guix, add-input-label labels a
+            ;; (package output) input by PACKAGE NAME ONLY (packages.scm:
+            ;; "XXX: ugly?") — the %build-inputs key is "torq-compiler",
+            ;; NOT "torq-compiler:release" (that's the newer-guix /
+            ;; drv-level convention).  Caveat: adding a second torq-
+            ;; compiler output (e.g. "out") would collide on this label.
+            (rel (assoc-ref %build-inputs "torq-compiler"))
             (cu  (string-append (assoc-ref %build-inputs "coreutils")
                                 "/bin/chmod"))
             (ws  (string-append out "/zephyr-workspace"))
