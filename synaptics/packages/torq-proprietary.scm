@@ -224,7 +224,9 @@ value) removed."
     (name "torq-proprietary")
     (native-inputs
      (append (package-native-inputs torq-compiler)
-             (list torq-hw)))
+             ;; (package-native-inputs ...) is already label-labeled, so
+             ;; 'sanitize-inputs' leaves the list alone; label ours too.
+             `(("torq-hw" ,torq-hw))))
     (arguments
      (let* ((base (package-arguments torq-compiler))
             (base-flags (assoc-ref base #:configure-flags))
