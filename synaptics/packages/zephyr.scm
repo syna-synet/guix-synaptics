@@ -63,7 +63,11 @@
       ;; github clones are impractically slow on this host's network
       ;; (~100 KB/s).  Tarball: %sources-dir/zephyr-4.4-684c9e8.tar.xz
       ;; (98 MB); regenerate from a git checkout of COMMIT + the
-      ;; patch list in this file's history.
+      ;; patch list in this file's history.  Apply the patches WITHOUT
+      ;; backups (no *.orig files in the tarball — they must not leak
+      ;; into the store tree; the tarball was repacked 2026-11-29 to
+      ;; drop nine such files, leaving the tree content-identical to
+      ;; the fork-era checkout-based package modulo the doc dir name).
       (source (local-file
                (string-append %sources-dir "/zephyr-4.4-684c9e8.tar.xz")))
       (build-system copy-build-system)
