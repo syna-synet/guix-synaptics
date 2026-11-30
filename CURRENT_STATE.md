@@ -5,6 +5,206 @@ Companion notes: ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md (the fork
 reduction) and ~/.synaptics/guix/guix-synaptics/CURRENT_STATE.md (Session 6:
 torq-compiler gexp fixes + running build — same repo, master branch).
 
+## Session 2026-11-29 20:40–21:30 — ✅ ALL CHECKS DONE. Firmware BUILT,
+npu-profiler.bin BYTE-IDENTICAL to the board-proven image
+
+### Results (the whole point of the fork reduction, verified end-to-end)
+- **torq-compiler (r85c54aj…) LANDED ~20:47**: out frllw00d…,
+  release gq6kip2q…-release. Master's scripts/verify-torq-build.sh:
+  **15 PASS / 2 FAIL, both FAILs fully explained**: binary SIZES differ
+  by +8192 B (libIREECompiler.so ×2 copies) because embedded __FILE__/
+  assert strings now say `…/drv-0/source/…` instead of `…/drv-0/src/…`
+  (the Task-4 layout rename, +2 bytes × ~4M embedded paths; .rodata
+  0x3947710 → 0x39499d0). File lists identical (316/298), text hashes
+  identical, execstack cleared, no cmodel, --version runs, validate-
+  runpath passed, **E2E smoke passed both layouts**.
+- **Firmware BUILT from this branch (HEAD 2cb530a)**:
+  - ws bundle a75llvqx…: release/ = EXACT mirror of gq6kip2q… (298
+    files + 5 firmware symlinks; verified by find-list diff).
+  - firmware out **c4xwc3n1…** + debug **88kgfi1m…**: out/ structure
+    identical to proven 539874ik…; **npu-profiler.bin md5
+    40847339dc29126c2e469a0feb61df71 = BYTE-IDENTICAL to the proven
+    11-26 image** (829,916 B; the one running on the board all
+    afternoon: face 100/100 @4356us, serve+client byte-identical
+    outputs, mbv2 100/100 @5571us). npu-profiler.elf 9,331,684 B.
+    debug/ structure identical (config 59,358 B + npu-profiler.map
+    2,552,171 B; map contents differ only by store-path hashes, same
+    lengths).
+  - ⇒ the new chain (source-built torq release + tarball zephyr base +
+    reworked channels) reproduces the proven firmware bit-for-bit.
+    Board re-validation of MY package is therefore proven by
+    equivalence; the profiler agent's kit-new flow still covers THEIR
+    image package (different tarball, no host/).
+
+### Three real bugs found & fixed by the FIRST real bundle build
+(the 17:24 lowering had never exercised the builder — all three were
+latent in the moved fork-era code until this session):
+1. **e4ac204** — %build-inputs label: pinned guix's add-input-label
+   labels a (package output) input by PACKAGE NAME ONLY
+   (guix/packages.scm:672, "XXX: ugly?") → key is "torq-compiler",
+   not "torq-compiler:release" (that's drv-level/newer-guix). Builder
+   died `(string-append #f "/iree")`.
+2. **3e05e24** — merge-tree used `file-is-symlink?` (not in pinned
+   guile 3.0.9) AND passed `stat` as the file-system-fold stat proc
+   (follows links — defeats symlink recreation). Now `(eq? (stat:type
+   st) 'symlink)` + default lstat, same idiom as pinned
+   copy-recursively.
+3. **2cb530a** — the two-subtree release merge (iree/ + torq/ only,
+   a fork-era .dist-info-skip remnant) silently dropped the
+   source-built release's top-level requirements.txt (297 vs 298).
+   Now merges the whole rel/ tree.
+   Also: **efe3fa2** — the "firmware EXECUTES the prebuilt host tools"
+   comment was stale/wrong: prepare_torq_release.cmake only
+   existence-checks + CHMOD (patched non-fatal) + symlink-creates
+   (patched EEXIST-guarded). The source-built tools' store-path
+   interps are never resolved; "re-linked 0 host tool(s)" is CORRECT
+   (it re-linked the wheel's /lib64 interps in the fork era). The
+   /tmp/.zl/ld.so mechanism (zephyr-build-system) needs a 'libc
+   firmware input — not declared; fine while nothing executes the
+   tools.
+
+### Tarball hygiene (718e079, 51ae71b — zephyr base proven clean)
+- The 14:24 baked zephyr tarball leaked nine *.orig patch backups + a
+  .git worktree pointer (gitdir → host path absent in the sandbox).
+  Repacked twice; final tree n2fvvpg7…: 59,524 files, FILE LIST + md5
+  IDENTICAL to the fork-era package tree (3xfi887y…) modulo the
+  share/doc dir name. Old tarballs: /tmp/zephyr-4.4-684c9e8.tar.xz.
+  bak{,2}. (ws-tarball store-mode fix was the 16:49–50 re-make, per
+  the profiler breadcrumb.)
+
+### MERGE + PUSH status
+- guix-synaptics agent MERGED this branch into master at 20:11
+  (fb5eb6e, at my 074dc0c) + 4dc0799 (.guix-channel → canonical URL).
+- **master is missing 718e079..2cb530a (7 commits, 20:26–21:15) —
+  three of them (e4ac204, 3e05e24, 2cb530a) are REQUIRED or the ws
+  bundle doesn't build from master.** The agent should sync
+  074dc0c..zephyr (or re-merge) before pushing; the tarball repacks
+  are outside git (shared %sources-dir) and already effective.
+- syna-synet/guix-synaptics: still EMPTY at 21:15 (push = the agent).
+  Per user instruction I did NOT push the zephyr branch.
+- guix-zephyr reduced master: pushed previous turn (syna-synet has
+  full=463a838 + master=9a4e9bd).
+
+### Board (unchanged from the 19:30 section — do NOT touch)
+- Proven kit live under the profiler agent (server :8790, keeper
+  ttyUSB3); all live jobs PASS this afternoon; new-kit boot needs a
+  user replug (CM52 dead). SUID wrapper = server/boot copy only.
+
+## Session 2026-11-29 19:30–21:00 — board LIVE (profiler agent owns it);
+zephyr base proven content-identical; MERGE DONE by guix-synaptics agent
+
+### 1. The board is in use — do NOT touch it
+- `~/.synaptics/zephyr/profiler/` (profiler agent, own AGENTS/CURRENT_STATE):
+  user re-plugged the board 18:58; v6 boot OK; the PROVEN kit (byte-
+  identical to 539874ik) is RUNNING on ttyUSB3 (CM85) with console-keeper
+  (pid 10892) + profiler-server.py on 127.0.0.1:8790 (pid 11707).
+- ALL 3 LIVE JOBS PASS (their doc ~19:30): face 100/100 @4356us/229.6fps;
+  serve+client outputs BYTE-IDENTICAL to our results/live-{face,remote}-
+  out refs (795 B/3180 B ×2); mbv2 100/100 @5571us/179.5fps.
+- CM52 console is DEAD this plug; booting the NEW kit needs another user
+  replug — the profiler agent owns that flow (their build6 pid 5654 →
+  make-kit-guix.sh → kit-new → boot → face job). My board smoke test is
+  DEFERRED to their new-kit validation (no need to duplicate).
+- Root access to the board = the SUID wrapper at
+  ~/.synaptics/zephyr/profiler/server/boot/sr200-guix-dev (root:root 4755,
+  has `power` subcommand). The worktree's tools/sr200-guix-dev LOST its
+  SUID bit in the 03:03 tree move (rwxr-xr-x) — don't rely on it.
+  sudo needs a password; /dev/ttyUSB* are root:dialout 660.
+- FTDI: 1-9.2 0403:6011 quad; MPSSE alive (loopback ran; pattern mismatch
+  = stuck state, harmless while ftdi_sio holds the UART channels).
+- Their ~19:45 breadcrumb below confirms: the -ws tarballs' first bake
+  carried store modes (root 0555/0444) → 'patch-source-shebangs' mkstemp
+  EACCES; the 16:49–50 re-made tarballs (0755/0644) fixed it (that was
+  this branch's own 16:12-session work).
+
+### 2. Profiler agent's orphaned zephyr commits — verified redundant
+- Their line (40e8315 → 31d450b broken copy-sources → 1f20a53 their tarball
+  commit → 632a764/f81a181 ports of master's fix, authored 15:36/15:58)
+  DIVERGED from mine and was never on this worktree's branch (my 16:12
+  rebase predates their breadcrumb and postdates their commits; branch
+  tip then = b8814b1). Verified this session: f81a181:
+  synaptics/packages.scm == my zephyr HEAD's (byte-identical); 1f20a53→
+  aa75e31 diffs = only the known broken→fixed copy-sources/exports
+  variants. Nothing lost; orphans can die (hashes in their CURRENT_STATE).
+- Their NEXT ACTIONS item 6 (tell the guix-synaptics agent) is moot:
+  master carries the identical fix via my rebase, and the 20:11 merge
+  took my line.
+
+### 3. ZEPHYR BASE PROVEN CONTENT-IDENTICAL (the big check this session)
+- The 14:24 baked zephyr tarball had leaked patch-baking artifacts: nine
+  *.orig backups + a .git worktree pointer (gitdir → ~/.synaptics/guix/
+  zephyr-mirror.git/worktrees/zephyr-tree — nonexistent in the sandbox;
+  git-dependent cmake scripts would misbehave; 'patch-cmake-scripts
+  hard-codes BUILD_VERSION for the .git-less case the fork-era checkout
+  produced).
+- Repacked twice (tarballs live outside git; backups /tmp/zephyr-4.4-
+  684c9e8.tar.xz.bak{,2}); commits 718e079 + 51ae71b document the
+  no-backups/no-.git regeneration rule in zephyr.scm. Build relaunched
+  20:31 (pid 29389; pidfile /tmp/zephyr-firmware-build.pid; watchdog
+  29488 → /tmp/zephyr-firmware-BUILD-DONE). The earlier launches' queued
+  drv's (with .git/.orig trees) are harmless daemon leftovers.
+- Final tree n2fvvpg7…-zephyr-synaptics-4.4.0-0.684c9e8 (from drv
+  9qr4kcnk…): 59,524 files, FILE LIST + md5 IDENTICAL to the fork-era
+  package tree (3xfi887y…) modulo the share/doc dir name. ⇒ the firmware
+  delta vs the proven image is now ONLY the ws bundle (torq release:
+  wheel → source-built) + the module union.
+- NOTE: 718e079/51ae71b postdate the merge (below) — master lacks the two
+  comment-only commits; the tarball change itself (shared %sources-dir)
+  is already effective for this branch's builds.
+
+### 4. THE MERGE HAPPENED (user's plan, executed by the guix-synaptics agent)
+- master: fb5eb6e "Merge branch 'zephyr'" (20:11, took my 074dc0c) +
+  4dc0799 "merge follow-up: .guix-channel points at the canonical
+  checkout" (20:18) — the .guix-channel URL flip I flagged as the one
+  post-merge fix is DONE. master @ 4dc0799 = full zephyr functionality +
+  torq-proprietary packages (56a172f/8319a79/c48004f) + verify scripts
+  (172e128: scripts/verify-torq-build.sh + e2e-smoke.py). My dry-run
+  `git merge-tree --write-tree master zephyr` had predicted CLEAN (exit 0).
+- syna-synet/guix-synaptics ls-remote: STILL EMPTY at 20:50 — the push
+  (their job per the user) had not happened; re-check next turn. Per user
+  instruction I do NOT push the zephyr branch myself.
+- guix-zephyr (my repo) reduced master WAS pushed previous turn (syna-synet
+  now: full=463a838 pre-reduction + master=9a4e9bd reduced).
+
+### 5. Builds at 21:00
+- torq-compiler (shared drv r85c54aj…; consumers: my firmware, profiler
+  build6, master's verify): [4532/4631] build steps at 20:45 — build end
+  imminent, then install/release/validate-runpath (~15 min).
+  Log /tmp/torq-guix-build.log.
+- MY firmware (pid 29389): clean zephyr-synaptics drv BUILT; new ws-bundle
+  + firmware drv's queued behind the torq lock.
+
+### 6. NEXT (in order)
+1. When torq lands: run master's scripts/verify-torq-build.sh NEW_OUT
+   NEW_RELEASE /tmp/torq-guix-build.log (file lists vs x9i7536q/7b5ibpb0,
+   text hashes, ELF sanity, --version runs, validate-runpath log check,
+   e2e-smoke.py).
+2. When the firmware lands: verify out/firmware/npu-profiler.{elf,bin} +
+   debug/share/zephyr vs the PROVEN outputs (out 539874ik…, debug
+   c6mr407b…): identical structure; zephyr.bin ≈ 829916 B ±path-length;
+   byte-identity NOT expected (release/ delta: +torq_compile_python_tool
+   +requirements.txt −mpact.so −_package_test.py + store RUNPATHs).
+3. Record results here + in ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md
+   + the root breadcrumb. Board validation of the new-kit image = the
+   profiler agent's flow (needs user replug).
+4. Push: the guix-synaptics agent pushes merged master to syna-synet/
+   guix-synaptics (per user). I push nothing further.
+
+## Breadcrumb 2026-11-29 ~19:45 (profiler agent, from ~/.synaptics/zephyr/profiler)
+Two commits landed on THIS branch (zephyr) that port your master copy-sources
+fixes, so the profiler repo's channel set (which tracks this branch) could
+build:
+- 632a764 = port of dea0690 + d4dfed3 (quoted render via input-tuples->gexp)
+- f81a181 = port of b316d71 ((cdr pair), not cadr)
+The copy-sources region is byte-identical to your master state. If you
+sync master -> zephyr, these should merge/resolve trivially (or be
+dropped as already-applied). Verified: with f81a181 the profiler image
+build passes the torq-compiler 'prepare' phase that 31d450b broke
+("Wrong type to apply: \"third_party/iree\""). Also note: the -ws source
+tarballs in ~/.synaptics/zephyr/guix-sources/ had store modes (root
+0555/0444) baked in -> 'patch-source-shebangs' mkstemp EACCES; the
+re-made 16:49-16:50 tarballs (0755/0644) fix that.
+
 ## Session 2026-11-29 ~17:24 — verified lowering; firmware build LAUNCHED
 
 ### State

@@ -173,15 +173,18 @@ parse FlatBuffer module files on device.")
      (use-modules (guix build utils) (ice-9 ftw) (rnrs bytevectors) (rnrs unicode) (rnrs io ports) (srfi srfi-13) (srfi srfi-26))
      (define (merge-tree src dst)
        "Merge the contents of directory SRC into DST, creating DST if
-needed; existing files are overwritten.  Symlinks are recreated as
-symlinks: the release tree carries the five firmware tool symlinks,
-and their $ORIGIN resolution depends on the realpath (a symlinked
-main executable resolves $ORIGIN in the target's directory)."
+needed; files are copied as-is, symlinks recreated as symlinks (the
+release tree carries the five firmware tool symlinks, and their
+$ORIGIN resolution depends on the realpath: a symlinked main
+executable resolves $ORIGIN in the target's directory).  The fold
+uses lstat (file-system-fold's default — do NOT pass 'stat, which
+follows links) and classifies via (stat:type st) — pinned guile has
+no file-is-symlink?."
        (define base (string-length src))
        (file-system-fold
         (const #t)
         (lambda (name st _)
-          (if (file-is-symlink? name)
+          (if (eq? (stat:type st) 'symlink)
               (symlink (readlink name)
                        (string-append dst (string-drop name base)))
               (copy-file name (string-append dst (string-drop name base))))
@@ -193,8 +196,7 @@ main executable resolves $ORIGIN in the target's directory)."
         (const #f)
         (const #f)
         #f
-        src
-        stat))
+        src))
      (define (bytes->bv str)
        (u8-list->bytevector (map char->integer (string->list str))))
      (define (find-bv hay needle)
@@ -247,13 +249,19 @@ OLD-LEN bytes of the original."
                  (put-bytevector op new-code)
                  (close-output-port op))
                #t))))
-     ;; --- PT_INTERP re-linking of the prebuilt host tools -------------
-     ;; (same approach as the zephyr-sdk-arm-zephyr-eabi builder): the
-     ;; wheel binaries reference /lib64/ld-linux-x86-64.so.2, which does
-     ;; not exist on Guix systems; patch to the short static path
+     ;; --- PT_INTERP re-linking of prebuilt host tools -------------
+     ;; (same approach as the zephyr-sdk-arm-zephyr-eabi builder): WHEEL
+     ;; binaries reference /lib64/ld-linux-x86-64.so.2, which does not
+     ;; exist on Guix systems; patch to the short static path
      ;; /tmp/.zl/ld.so, which the firmware build's configure symlinks to
-     ;; its glibc loader.  The loader finds the tools' libc/libm deps in
-     ;; its own directory (no RUNPATH needed, like the SDK gcc).
+     ;; its glibc loader (needs a 'libc input on the firmware package).
+     ;; The SOURCE-BUILT release tools instead carry store-path
+     ;; interps/RUNPATHs — never resolved in the firmware sandbox, which
+     ;; is fine because the firmware build EXECUTES NOTHING from
+     ;; release/: prepare_torq_release.cmake only existence-checks, CHMODs
+     ;; (made non-fatal below) and symlinks the five firmware tools.  So
+     ;; the re-link count is 0 for the source-built release (it matched
+     ;; the wheel tools' count in the fork era).  Kept for the wheel case.
      (define (bv-u16le bv off)
        (+ (bytevector-u8-ref bv off)
           (* 256 (bytevector-u8-ref bv (+ off 1)))))
@@ -333,9 +341,13 @@ OLD-LEN bytes of the original."
             (tc  (assoc-ref %build-inputs "torq-compiler-ws"))
             (iree (assoc-ref %build-inputs "torq-iree-ws"))
             (flatcc (assoc-ref %build-inputs "torq-flatcc-ws"))
-            ;; 3-tuple input: name:output (label convention of
-            ;; (add-input-labels)).
-            (rel (assoc-ref %build-inputs "torq-compiler:release"))
+            ;; 3-tuple input: in the pinned guix, add-input-label labels a
+            ;; (package output) input by PACKAGE NAME ONLY (packages.scm:
+            ;; "XXX: ugly?") — the %build-inputs key is "torq-compiler",
+            ;; NOT "torq-compiler:release" (that's the newer-guix /
+            ;; drv-level convention).  Caveat: adding a second torq-
+            ;; compiler output (e.g. "out") would collide on this label.
+            (rel (assoc-ref %build-inputs "torq-compiler"))
             (cu  (string-append (assoc-ref %build-inputs "coreutils")
                                 "/bin/chmod"))
             (ws  (string-append out "/zephyr-workspace"))
@@ -358,8 +370,11 @@ OLD-LEN bytes of the original."
               (string-append torq "/third_party/iree")
               (string-append torq "/third_party/iree/third_party/flatcc")))
        (mkdir-p release)
-       (merge-tree (string-append rel "/iree") (string-append release "/iree"))
-       (merge-tree (string-append rel "/torq") (string-append release "/torq"))
+       ;; Mirror the WHOLE release tree (top level: iree/, torq/,
+       ;; requirements.txt).  The fork-era wheel extract merged only
+       ;; iree/ + torq/ to skip its .dist-info metadata; the source-
+       ;; built release has a clean top level, so take all of it.
+       (merge-tree rel release)
        (copy-recursively release (string-append torq "/releases/release"))
        (delete-file-recursively release)
        ;; The release tree usually already carries these symlinks;
@@ -373,11 +388,11 @@ OLD-LEN bytes of the original."
               (symlink (string-append "../compiler/_mlir_libs/" tool)
                        link))))
         '("iree-compile" "iree-opt" "iree-link" "iree-lld" "torq-compile"))
-       ;; The firmware build EXECUTES the prebuilt host tools (at least
-       ;; iree-flatcc-cli for the flatcc schema codegen), so they must be
-       ;; runnable from the store: re-link PT_INTERP to /tmp/.zl/ld.so
-       ;; and give them a stable 0755 mode (the firmware build's uid may
-       ;; differ from this build's, so do not rely on its chmod).
+       ;; Give every 0700-mode ELF in release/ a stable 0755 (the
+       ;; firmware build's uid may differ from this build's, so do not
+       ;; rely on its chmod), and re-link PT_INTERP to /tmp/.zl/ld.so
+       ;; where it is still the wheel's /lib64 loader (0 for the source-
+       ;; built release — see the note above the patcher).
        (let ((patched 0))
          (file-system-fold
           (const #t)
