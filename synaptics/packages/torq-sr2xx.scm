@@ -370,8 +370,11 @@ OLD-LEN bytes of the original."
               (string-append torq "/third_party/iree")
               (string-append torq "/third_party/iree/third_party/flatcc")))
        (mkdir-p release)
-       (merge-tree (string-append rel "/iree") (string-append release "/iree"))
-       (merge-tree (string-append rel "/torq") (string-append release "/torq"))
+       ;; Mirror the WHOLE release tree (top level: iree/, torq/,
+       ;; requirements.txt).  The fork-era wheel extract merged only
+       ;; iree/ + torq/ to skip its .dist-info metadata; the source-
+       ;; built release has a clean top level, so take all of it.
+       (merge-tree rel release)
        (copy-recursively release (string-append torq "/releases/release"))
        (delete-file-recursively release)
        ;; The release tree usually already carries these symlinks;
