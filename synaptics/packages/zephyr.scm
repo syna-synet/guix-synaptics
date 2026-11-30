@@ -64,10 +64,15 @@
       ;; (~100 KB/s).  Tarball: %sources-dir/zephyr-4.4-684c9e8.tar.xz
       ;; (98 MB); regenerate from a git checkout of COMMIT + the
       ;; patch list in this file's history.  Apply the patches WITHOUT
-      ;; backups (no *.orig files in the tarball — they must not leak
-      ;; into the store tree; the tarball was repacked 2026-11-29 to
-      ;; drop nine such files, leaving the tree content-identical to
-      ;; the fork-era checkout-based package modulo the doc dir name).
+      ;; backups and tar WITHOUT git artifacts (no *.orig files, no
+      ;; .git worktree-pointer file — the pointer's gitdir path does
+      ;; not exist in the sandbox and git-dependent cmake scripts would
+      ;; misbehave; the 'patch-cmake-scripts phase hard-codes
+      ;; BUILD_VERSION precisely for the .git-less case).  Repacked
+      ;; 2026-11-29 twice (dropped nine *.orig, then the .git pointer);
+      ;; backups of both superseded tarballs in /tmp.  The resulting
+      ;; store tree is content-identical to the fork-era checkout-based
+      ;; package modulo the share/doc dir name.
       (source (local-file
                (string-append %sources-dir "/zephyr-4.4-684c9e8.tar.xz")))
       (build-system copy-build-system)
