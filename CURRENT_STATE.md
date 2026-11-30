@@ -1,16 +1,206 @@
 # CURRENT_STATE — guix-synaptics: TORQ compiler/runtime from source
 
-_Last updated: 2026-11-29 ~01:55. **Repo MOVED to
-~/.synaptics/guix/guix-synaptics** (commit 2c168cd; old path
-~/.synaptics/zephyr/guix-synaptics is gone — a stray .stub file remains
-there, safe to delete).  User marked AGENTS.md tasks 1–3 Done, revised
-tasks 4–5, and added task 6.  I implemented 4–6 in the WORKING TREE —
-**one final code edit is pending** (torq.scm 'prepare), then commit →
-validate → full rebuild._
+_Last updated: 2026-11-29 ~16:05. **Tasks 4–6 DONE and committed**
+(42dbc58, plus follow-ups eb102ad/604d781/a8ee720/dea0690/b316d71 —
+see Session 6). **FULL torq-compiler BUILD RUNNING** (started 15:55,
+drv r85c54ajwik2d2yjqjgc30gzx02fgsms, ~5.5h; log
+/var/log/guix/drvs/r8/5c54ajwik2d2yjqjgc30gzx02fgsms-torq-compiler-
+2.3.1.drv.gz + /tmp/torq-guix-build.log)._  The channel-fetch problem
+that had blocked `tm.sh` for a day is SOLVED (local full-history guix
+mirror, see below).  The 'prepare phase had TWO more gexp-lowering
+bugs beyond the session-5 double-quote one; both found via builder
+inspection + one real build attempt, both fixed (Session 6 §3).
 
-## Session 5 (2026-11-29) — POWER-OFF HANDOFF (revised tasks 4–6)
+## Session 6 (2026-11-29, day 2) — tasks 4–6 shipped; channel fixed; build launched
 
 ### Pending first actions (IN ORDER)
+
+1. **Wait for the running build** (drv r85c54aj…; poll the drv log —
+   it's a live gzip, zcat gives 'unexpected end of file' until done;
+   python3 gzip read or `zcat` when the build process is gone).
+2. On completion, verify (session-5 checklist, unchanged):
+   - build log shows `phase 'validate-runpath' succeeded` (task 3,
+     first real run of the enabled phase);
+   - diff out/ + release/ file lists + key file hashes vs
+     x9i7536qfqipyp8ijsai3gilg06r6vjk-torq-compiler-2.3.1 / 7b5ibpb0…
+     (expect content-identical: same sources, same recipe);
+   - E2E smoke (python import + compile_str→vmfb→local-task run;
+     recipe in the 2026-11-26 section).
+3. If the build FAILS: the 'prepare phase has now been exercised for
+   real (it copied all 10 trees and succeeded in the 15:55 run — first
+   failure in the log was… check 'configure onward); keep the
+   dress-rehearsal method (session 3) for phase debugging.
+4. Update CURRENT_STATE.md with results.
+
+### 1. Channel-fetch saga — SOLVED (this unblocked everything)
+
+Symptoms: `tm.sh describe` died updating the guix channel:
+- git.guix.gnu.org now **302-redirects** to codeberg.org/guix/guix.git;
+  time-machine's git (libgit2) does NOT follow it → "Git error: SSL
+  error: syscall failure" (host git CLI DOES follow — ls-remote works).
+- Direct codeberg clones die mid-transfer: "early EOF / invalid index-
+  pack output" (tested ×2, 16M and 25M of ~1.4G).  The network on this
+  host cannot sustain the big pack.
+- libgit2 file:// clones COPY the whole object store (no hardlinks)
+  and are slow under load (~17MB/min); killing one mid-clone leaves a
+  ZOMBIE cache (1.2–1.7G objects, zero refs) and the next run re-fetches
+  into it (slow loop).  Delete zombie caches by hand; verify a cache
+  with `git -C <cache> log --oneline -1` before trusting it.
+- **The fix (adopted)**: local full-history mirror
+  **~/.synaptics/guix/guix-6d5255de9-src** (1.1G; `git clone
+  --single-branch --no-checkout ~/tmp/fritz/guix` + checkout of the pin;
+  ~/tmp/fritz/guix is a full upstream-guix clone — NOTE: the ~/tmp/guix
+  from AGENTS.md does not exist; fritz/guix is the real one).  The
+  mirror carries master (full 178k-commit history) + the `keyring` ref
+  (fetched: `git fetch origin +keyring:keyring`).  .guix-channels pins
+  the REAL 6d5255de9 → introduction authenticates against keyring.
+- **keyring requirement (found empirically)**: authenticate-repository
+  needs `origin/keyring` in the CHECKOUT CACHE → error "cannot locate
+  remote-tracking branch 'origin/keyring'" without it.  (The mirror
+  must have the keyring ref; the cache picks it up on fetch.)
+- **Cache pre-seeding (fast path)**: the checkout cache for the mirror
+  URL is ~/.cache/guix/checkouts/yceslkicgc3effccwty5weqg74ztqssk7rqrkz
+  3ryg2chpiawynq — populated via git CLI: `git clone --no-checkout
+  <mirror> <that-dir>` (hardlinks, seconds) + `git -C <cache> fetch
+  origin` (keyring).  time-machine then skips its slow libgit2 clone
+  (ref already available) and only switch-to-ref's the working tree.
+- Other agents' parallel artifacts (do not disturb, may borrow the
+  pattern): ~/.synaptics/guix/guix-mirror.git (bare, same content,
+  HAS keyring) with a fully populated cache zxrfuyl5… at 6d5255de9;
+  codeberg cache 7x37p6… completed via `git fetch --filter=tree:0
+  --filter=blob:none --depth=1000` (partial clone — the git-CLI path
+  works where libgit2's clone doesn't).
+- User's standing order (2026-11-29 message): until the custom channels
+  have 'synaptics'-key-signed commits + real introductions, untrusted
+  channels are FINE — pass --allow-untrusted-channels / --allow-
+  downgrades / --disable-authentication as necessary.  (time-machine
+  here only WARNS 'channel guix is not trusted' and proceeds, even
+  with the real pin+keyring — the host eikcaz-fork's trust verdict
+  seems independent; no action needed.)
+
+### 2. tm-repl facts learned the hard way (this session)
+
+- `tm.sh repl`/`describe`/`build` load the guix-synaptics channel from
+  the COMMITTED HEAD (file:// checkout) — **commit before testing**.
+  (-C .guix-channels itself is read from the working tree.)
+- The piped REPL **breaks quasiquote**: `'(a ,b)` read from stdin yields
+  the DATA `(a unquote b)` (unquote unevaluated) — never use `',` in a
+  piped script; build lists with (cons …)/(list …) and plain symbols.
+- `(package-arguments pkg)` is a FLAT keyword list: `(assoc-ref args
+  #:phases)` returns the TAIL after the key (or #f if absent) — extract
+  with `(and=> (member #:phases args) cadr)`.
+- Not in the repl environment: class-of, (ice-9 bt), gexp-proc, gexp-
+  references, gexp->sexp (unexported in pinned guix).  gexp->
+  approximate-sexp + lower-gexp ARE usable.
+- `lower-gexp` returns a %store-monad value (state monad: a procedure
+  taking state) — force with `(run-with-store (open-connection) …)`;
+  then `lowered-gexp-sexp`/`-inputs` accessors.
+- Exported from pinned (guix gexp): gexp, sexp->gexp, gexp-input,
+  input-tuples->gexp, outputs->gexp, with-build-variables, gexp->
+  approximate-sexp, lower-gexp, lowered-gexp-*, gexp-modules.  NOT:
+  make-gexp, %gexp-input, current-source-location, gexp-proc, gexp-
+  references, gexp->sexp.
+
+### 3. The 'prepare gexp-lowering bugs (three total; ALL fixed)
+
+The rendered 'prepare must be: a BARE lambda (code) whose for-each arg
+is a QUOTED list of dotted (PATH . STORE-PATH) pairs:
+
+    (lambda _ (use-modules (guix build utils))
+      (for-each (lambda (pair) (let* ((dst (car pair)) (src (cdr pair)))
+                …cp -a + writable…)
+                '("third_party/iree" . "/gnu/store/zv2i9qnh…-checkout")
+                 …))
+      #t)
+
+Bug 0 (session 5, fixed pre-today): programmatic `(gexp BODY)` with a
+QUOTED body → double quote → phase arrived as `(quote (lambda …))` →
+"Wrong type to apply".  Fix: unquoted body.
+
+Bug A (found by builder inspection): a list-valued gexp reference
+whose elements are DOTTED pairs renders raw `#<origin …>` records into
+the script: 'reference->sexp recurses element-wise into PROPER lists
+(the srfi-26/ice-9 match case `(($ <gexp-input> (refs ...) output n?)`)
+but a dotted pair hits `(? self-quoting? x)` — **pair? is in
+self-quoting?** — and is returned un-lowered.  Fix (a8ee720): proper
+2-element lists internally.
+
+Bug B (found by the first real build, 12:55 run): the spliced list is
+rendered as BARE CODE — no quote — so guile EVAL'd `(("p1" "s1")
+("p2" "s2") …)` as a call form → "Wrong type to apply:
+\"third_party/iree\"".  Gexp splices must be self-quoting data, EXPLICIT
+CODE (lambdas), or explicitly quoted data.  Fix (dea0690): the pairs
+ride an 'input-tuples->gexp inner gexp — the exported helper
+'with-build-variables uses for %build-inputs — whose proc builds
+`(cons 'quote (map cons labels args))` at render time.  copy-sources
+now = outer macro gexp (phase lambda, `(ungexp pairs-gexp)` escape) +
+inner input-tuples gexp (refs = one 'gexp-input per origin).
+
+Follow-ups (604d781, b316d71): input-tuples->gexp wants PROPER 2-elem
+(label input) tuples (its match-lambda `(label input)` rejects dotted
+pairs); its rendered list is DOTTED pairs → phase uses (cdr pair),
+not cadr.
+
+SETTLED gexp-lowering rules (pinned 6d5255de9, guix/gexp.scm):
+- `reference->sexp` per reference: <gexp-output> → getenv form;
+  gexp-like thing → recursive gexp->sexp (merge); PROPER LIST thing →
+  element-wise (self-quoting atoms pass; structs lower; nested proper
+  lists recurse); STRUCT thing → lower+expand (store path); self-
+  QUOTING atom (incl. dotted PAIRS!) → as-is; else error.
+- The gexp MACRO quotes its whole body (substitute-references → cons
+  chains, atoms re-quoted); escapes become proc formals spliced with
+  their RENDERED VALUES at apply time.  So a spliced value lands in
+  the tree exactly as rendered: a list value lands UNQUOTED (→ Bug B);
+  a (cons 'quote X) value lands quoted (→ the fix).
+- `gexp-inputs` (drv inputs) scans: gexp → recurse; proper list →
+  fold/tree (finds file-like at any depth, incl. inside dotted pairs
+  — which is why drv inputs were always right even when the script
+  rendering was wrong); struct w/ compiler → input.
+
+### 4. Other fixes this session
+
+- eb102ad: torq.scm missing `#:use-module (guix build-system trivial)`
+  — channel module build failed 'Unbound variable: trivial-build-system'
+  (not exported by (gnu packages) in pinned guix).
+- 604d781: stale #:export list (source-tree-build-system, torq-
+  nanobind/robin-map/libbacktrace no longer exist) — guile 3.0.9
+  SILENTLY tolerates missing exports, but importing them would fail.
+- .guix-channels: guix channel → local mirror, real pin (commits
+  4d2209f → e8da280 → b316d71-era file; final state = mirror URL +
+  6d5255de9 + upstream introduction).
+
+### 5. Verification status (today)
+
+- `tm.sh describe`: ✓ (both channels; 'not trusted' warning only).
+- `tm.sh build -n torq-compiler`: ✓ — drv r85c54aj…; builder
+  ay2f15wl8w3j13y52zip1fcaik1425rg inspected: 0 raw origins; prepare =
+  bare lambda + `(quote ((PATH . STORE) …))` with all 10 checkouts;
+  src=workdir/"/source" ×2, top=workdir/"/build" ×2; validate-runpath?
+  #t.
+- `tm.sh build torq-iree torq-flatcc` (new trivial-build-system
+  sub-packages): ✓ — a361grmw…-torq-iree-2.3.1-0.585aecc, y55ddx1r…-
+  torq-flatcc-2.3.1-0.9362cd0; file lists + content verified identical
+  to the checkouts (0444/0555 store perms).  Remaining 4 sub-packages
+  not yet built (llvm-project, torch-mlir, stablehlo, benchmark,
+  googletest) — same builder; build after the main build if curious.
+- Full build: IN FLIGHT (15:55, ~5.5h ETA; prepare succeeded in the
+  earlier 12:55 attempt after the fixes — it copied all trees; the
+  12:55 failure was cadr, since fixed).
+
+### 6. Reference store paths (unchanged; checkouts identical)
+
+- Old GOOD outputs (diff targets): out
+  x9i7536qfqipyp8ijsai3gilg06r6vjk-torq-compiler-2.3.1; release
+  7b5ibpb0smfk3nhwdza8gcmrklh1mm92-torq-compiler-2.3.1-release.
+- Checkouts (inputs of the running build): torq-compiler 0y5wi8xz…;
+  iree zv2i9qnh…; llvm-project rm7iak70…; torch-mlir 1fchvj2r…;
+  stablehlo m4qvawcs…; flatcc yp03mnfg…; benchmark 5w2m413r…;
+  googletest 7ryv4id9…; nanobind dbg1m5qq…; robin-map d5lbaidg…;
+  libbacktrace qq7d1npym….
+
+## Session 5 (2026-11-29) — POWER-OFF HANDOFF (SUPERSEDED — see Session 6)
+
+### Pending first actions (IN ORDER) — ALL DONE (see Session 6)
 
 1. **torq.scm 'prepare — the only remaining code change.**  It currently
    holds a stale variant (an inline lambda containing
