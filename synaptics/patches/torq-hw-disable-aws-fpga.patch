@@ -1,0 +1,9 @@
+--- a/torq-hw/CMakeLists.txt
++++ b/torq-hw/CMakeLists.txt
+@@ -285,3 +285,5 @@ target_link_libraries(torq_rt_cm PUBLIC
+ 
+-if(APPLE)
++option(TORQ_ENABLE_AWS_FPGA "Enable AWS FPGA support" OFF)
++
++if(APPLE OR NOT TORQ_ENABLE_AWS_FPGA)
+     return()
