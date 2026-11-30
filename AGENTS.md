@@ -39,7 +39,7 @@ completely libre.
 
 Don't struggle to fix/count parens in scheme files you generate.
 There is already a fix-all script for that at
-~/.synaptics/guix/scheme-paren-check.py
+~/.synaptics/guix/scheme-paren-check.scm
 
 Eventually I will go back and ensure all the custom guix-zephyr,
 guix-synaptics, and nonguix-synaptics all have commits signed with a
@@ -174,9 +174,19 @@ synaptics-guix (i.e. nonguix-synaptics).
 
 # Task 8 Pending
 
-The guix-zephyr agent is running final tests (as I write this) for
-their work.  They moved a bunch of functionality that is unlikely to
-be merged into upstream guix-zephyr to a branch of guix-synaptics,
-worktree'd at ../../zephyr/guix-synaptics-zephyr.  Merge their work
-into your branch and push.  Again, if there is anything non-libre,
-make sure it instead ends up in synaptics-guix repo instead.
+The guix-zephyr agent has finished running final tests for their work.
+They moved a bunch of functionality that is unlikely to be merged into
+upstream guix-zephyr to a branch of guix-synaptics, worktree'd at
+../../zephyr/guix-synaptics-zephyr.  Merge their work into your branch
+and push.  Again, if there is anything non-libre, make sure it instead
+ends up in synaptics-guix repo instead.
+
+The zephyr agent had this to say:
+ ⚠️ One thing the guix-synaptics agent must do before pushing: master (as merged at 20:11) is missing my 20:26–21:15 commits — e4ac204/3e05e24/2cb530a are required or synaptics-sr2xx-ws won't build from master. They need 074dc0c..zephyr synced first.  Flagged in all three note locations + their repo.
+
+ Push state: guix-zephyr reduced master → syna-synet: done (previous turn). syna-synet/guix-synaptics: untouched, still empty, per your instruction. Notes updated: both worktrees' CURRENT_STATE.md, root breadcrumb, and the profiler repo breadcrumb.
+
+# Task 9 Pending
+
+The profiler agent at ../../zephyr/profiler is done with its edits to
+guix-synaptics.  Merge those into your main, test, and push.
