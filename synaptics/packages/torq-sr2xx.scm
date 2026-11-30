@@ -249,13 +249,19 @@ OLD-LEN bytes of the original."
                  (put-bytevector op new-code)
                  (close-output-port op))
                #t))))
-     ;; --- PT_INTERP re-linking of the prebuilt host tools -------------
-     ;; (same approach as the zephyr-sdk-arm-zephyr-eabi builder): the
-     ;; wheel binaries reference /lib64/ld-linux-x86-64.so.2, which does
-     ;; not exist on Guix systems; patch to the short static path
+     ;; --- PT_INTERP re-linking of prebuilt host tools -------------
+     ;; (same approach as the zephyr-sdk-arm-zephyr-eabi builder): WHEEL
+     ;; binaries reference /lib64/ld-linux-x86-64.so.2, which does not
+     ;; exist on Guix systems; patch to the short static path
      ;; /tmp/.zl/ld.so, which the firmware build's configure symlinks to
-     ;; its glibc loader.  The loader finds the tools' libc/libm deps in
-     ;; its own directory (no RUNPATH needed, like the SDK gcc).
+     ;; its glibc loader (needs a 'libc input on the firmware package).
+     ;; The SOURCE-BUILT release tools instead carry store-path
+     ;; interps/RUNPATHs — never resolved in the firmware sandbox, which
+     ;; is fine because the firmware build EXECUTES NOTHING from
+     ;; release/: prepare_torq_release.cmake only existence-checks, CHMODs
+     ;; (made non-fatal below) and symlinks the five firmware tools.  So
+     ;; the re-link count is 0 for the source-built release (it matched
+     ;; the wheel tools' count in the fork era).  Kept for the wheel case.
      (define (bv-u16le bv off)
        (+ (bytevector-u8-ref bv off)
           (* 256 (bytevector-u8-ref bv (+ off 1)))))
@@ -379,11 +385,11 @@ OLD-LEN bytes of the original."
               (symlink (string-append "../compiler/_mlir_libs/" tool)
                        link))))
         '("iree-compile" "iree-opt" "iree-link" "iree-lld" "torq-compile"))
-       ;; The firmware build EXECUTES the prebuilt host tools (at least
-       ;; iree-flatcc-cli for the flatcc schema codegen), so they must be
-       ;; runnable from the store: re-link PT_INTERP to /tmp/.zl/ld.so
-       ;; and give them a stable 0755 mode (the firmware build's uid may
-       ;; differ from this build's, so do not rely on its chmod).
+       ;; Give every 0700-mode ELF in release/ a stable 0755 (the
+       ;; firmware build's uid may differ from this build's, so do not
+       ;; rely on its chmod), and re-link PT_INTERP to /tmp/.zl/ld.so
+       ;; where it is still the wheel's /lib64 loader (0 for the source-
+       ;; built release — see the note above the patcher).
        (let ((patched 0))
          (file-system-fold
           (const #t)
