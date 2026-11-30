@@ -183,9 +183,10 @@ SETTLED gexp-lowering rules (pinned 6d5255de9, guix/gexp.scm):
   to the checkouts (0444/0555 store perms).  Remaining 4 sub-packages
   not yet built (llvm-project, torch-mlir, stablehlo, benchmark,
   googletest) — same builder; build after the main build if curious.
-- Full build: IN FLIGHT (15:55, ~5.5h ETA; prepare succeeded in the
-  earlier 12:55 attempt after the fixes — it copied all trees; the
-  12:55 failure was cadr, since fixed).
+- Full build: IN FLIGHT (15:55, ~5.5h ETA; 'prepare now PASSES — it
+  copied all 10 trees; the earlier 15:05 attempt (drv dam39ggs,
+  pre-cdr-fix) died in 'prepare at cadr, since fixed; the 12:55
+  attempt died at the unquoted-list eval, since fixed).
 
 ### 6. Reference store paths (unchanged; checkouts identical)
 
