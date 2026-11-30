@@ -1,7 +1,7 @@
 (channel
  (version 0)
  (news-file "etc/news.txt")
- (url "file:///home/zacchae/.synaptics/zephyr/guix-synaptics-zephyr")
+ (url "file:///home/zacchae/.synaptics/guix/guix-synaptics")
  ;; This branch's package files import modules from the guix-zephyr
  ;; channel ((zephyr packages zephyr): the generic Zephyr build system
  ;; + packages).  Channel instances are built independently, so the

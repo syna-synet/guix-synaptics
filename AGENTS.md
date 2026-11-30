@@ -33,8 +33,22 @@ Never hack binaries into a guix build unless you are VERY EXPLICITLY
 told to do so by the user.  The point of using Guix is to have
 everything generated from source.  For foss builds for SL/SR, the user
 should use guix channels: (guix-synaptics guix-zephyr guix), for
-non-foss SL/SR: (nonguix-synaptics nonguix guix-synaptics guix-zephyr
-guix).
+non-foss SL/SR: (synaptics-guix <-- i.e. nonguix-synaptics> nonguix
+guix-synaptics guix-zephyr guix).  guix-synaptics should stay
+completely libre.
+
+Don't struggle to fix/count parens in scheme files you generate.
+There is already a fix-all script for that at
+~/.synaptics/guix/scheme-paren-check.py
+
+Eventually I will go back and ensure all the custom guix-zephyr,
+guix-synaptics, and nonguix-synaptics all have commits signed with a
+"synaptics" key and an appropriate introduction commit value.  Until
+then, pass ‘--allow-untrusted-channels[=yes|no]’,
+‘--allow-downgrades’, and/or ‘--disable-authentication’ (from
+[[info:guix#Invoking guix pull][Invoking guix pull]]) as
+necessary.
+
 
 Keep working notes in ./CURRENT_STATE.md
 
@@ -117,7 +131,7 @@ Looking at the torq-compiler package definition, why is
 #:validate-runpath? set to #f?  I'm suspicious that normal runpath
 validation should work, but unsure.
 
-# Task 4 Pending
+# Task 4 Done
 
 I see you replace the unpack phase to make things writeable.  I
 suspect this may have been necessary in some earlier test iteration,
@@ -132,7 +146,7 @@ Do they all need to be writeable, or just the dirs that get copied in
 like third_party/?.  If so, that functionality should come in from
 synaptics/packages.scm (copy-sources alist).
 
-# Task 5 Pending
+# Task 5 Done
 
 Are each of the source modules individually compileable/packageable?
 If so, I want a more modular design.  Make each source into its own
@@ -150,3 +164,19 @@ solution like that, then abandon packaging it at all
 Prune un-needed packages.  For torq, we should only include sources
 that would get pulled in with scripts/checkout_submodules.sh in the
 torq-compiler repo.
+
+# Task 7 Pending
+
+reiterating: guix-synaptics should stay completely libre.  For
+instance, synaptics/packages/torq-proprietary.scm is not free to the
+end user.  Integrate anything non-libre from guix-synaptics to
+synaptics-guix (i.e. nonguix-synaptics).
+
+# Task 8 Pending
+
+The guix-zephyr agent is running final tests (as I write this) for
+their work.  They moved a bunch of functionality that is unlikely to
+be merged into upstream guix-zephyr to a branch of guix-synaptics,
+worktree'd at ../../zephyr/guix-synaptics-zephyr.  Merge their work
+into your branch and push.  Again, if there is anything non-libre,
+make sure it instead ends up in synaptics-guix repo instead.
