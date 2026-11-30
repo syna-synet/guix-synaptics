@@ -1,5 +1,86 @@
 # CURRENT_STATE — zephyr integration branch (SR257 firmware in guix-synaptics)
-_Last updated 2026-11-29 ~01:45 (power-off). This worktree (branch `zephyr`)
+_Read top to bottom on resume. This worktree (branch `zephyr`) holds
+everything Synaptics-specific moved out of the guix-zephyr fork.
+Companion notes: ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md (the fork
+reduction) and ~/.synaptics/guix/guix-synaptics/CURRENT_STATE.md (Session 6:
+torq-compiler gexp fixes + running build — same repo, master branch).
+
+## Session 2026-11-29 ~17:24 — verified lowering; firmware build LAUNCHED
+
+### State
+- Branch `zephyr` is current vs master (rebase done in the ~16:12 session;
+  only master's docs commit fd74ee0 is missing — irrelevant).
+- The ~16:12 session (pre-truncation) completed the old next-turn list:
+  rebase, stale-path fixes (9be96da), channel rework — guix-synaptics
+  pinned to branch `zephyr` (e888666), guix served from local bare mirror
+  (827abf5), guix-zephyr dependency declared in .guix-channel (3783e30),
+  non-module .scm renamed out of channel source (652050c), and the four
+  network origins replaced by machine-local tarballs in
+  ~/.synaptics/zephyr/guix-sources (aa75e31; tarballs created 14:24/16:49–50):
+  zephyr-4.4-684c9e8.tar.xz (98M, patches BAKED), torq-compiler-ws-b090bbd,
+  torq-iree-ws-585aecc, torq-flatcc-ws-9362cd0. All 7 tarballs verified
+  present this session.
+- copy-sources blocker: FIXED on master (Session 6 commits a8ee720, dea0690,
+  d4dfed3, b316d71) and inherited by this branch via rebase. The rendered
+  'prepare is a bare lambda with a quoted dotted-pair list (input-tuples-
+  >gexp idiom) — proven by the live build (see below).
+
+### Verified this session (17:20–17:26)
+- `./scripts/tm-zephyr.sh build -n torq-compiler` → drv
+  **r85c54ajwik2d2yjqjgc30gzx02fgsms** — byte-identical to the drv the
+  master-branch build is running (launched 15:55, ~5.5h, ETA ~21:25;
+  PID 2385; log /tmp/torq-guix-build.log + /var/log/guix/drvs/r8/5c54aj…;
+  at 17:23 it was at build step [2245/3600], clang-13 on LLVM Vectorize/IPO —
+  i.e. 'prepare PASSES). This branch's firmware build reuses that output.
+- `./scripts/tm-zephyr.sh build -n zephyr-npu-profiler-sr257-rdk-cm85` →
+  6 drv's, all new (never built from this branch):
+  - gyllqdnp…-torq-compiler-ws-2.3.1-0.b090bbd (trivial unpack)
+  - i962fh88…-torq-flatcc-ws-0.0-2.3.1.9362cd0 (trivial)
+  - kxjb54ld…-torq-iree-ws-2.3.1-0.585aecc (trivial; BUILT 17:26)
+  - r85c54aj…-torq-compiler-2.3.1 (IN FLIGHT)
+  - 9597bjzl…-synaptics-sr2xx-ws-5411b3d4e+torq2.3.1 (out l09rac7l…) —
+    drv input confirmed: (r85c54aj…-torq-compiler-2.3.1.drv ["release"]) ✓
+    plus the 3 -ws drv's + synaptics-sr2xx (yd9rlx4d…, reused from store)
+  - bhgwph1q…-zephyr-npu-profiler-sr257-rdk-cm85-0.1
+- LAUNCHED: `nohup ./scripts/tm-zephyr.sh build
+  zephyr-npu-profiler-sr257-rdk-cm85 > /tmp/zephyr-firmware-build.log 2>&1 &`
+  (PID 14635 at 17:24). Builds the independent drv's now, blocks on the
+  torq-compiler output lock until ~21:25, then ws bundle + firmware.
+
+### Next actions (IN ORDER)
+1. Poll /tmp/zephyr-firmware-build.log + the torq drv log (live gzip; zcat
+   when the build process is gone) until ~21:30.
+2. When the firmware lands, verify: out/ contains the zephyr app artifacts
+   (zephyr.elf/.bin, MCUboot images per etc/ flash map); compare file list
+   vs the fork-era results/ (proven live results from the wheel-based
+   bundle) — expect the same app layout, new build-id/hashes (source-built
+   torq release in the ws bundle instead of wheels). If a board is
+   available, tools/boot-and-test.sh (worktree-relative now) is the smoke
+   test.
+3. Update both CURRENT_STATE.md's (this one +
+   ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md) with the outcome.
+4. PUSH (only after verified): `git push origin zephyr` here (origin =
+   syna-synet/guix-synaptics, currently empty remote); and in
+   ~/.synaptics/guix/guix-zephyr: `git push origin master` (reduced fork,
+   6 upstream-worthy commits, 9a4e9bd). Master/sl26xx branches belong to
+   other agents — do not push them.
+
+### Environment facts (unchanged from the 01:45 notes below)
+- ~/.synaptics/zephyr/guix-sources = %sources-dir of this branch's
+  sr257.scm/torq-sr2xx.scm/zephyr.scm (588M now, incl. the 4 new tarballs).
+- tm-zephyr.sh clears the checkout caches of BOTH file:// channel repos
+  (worktree + guix-zephyr) each run — commit before building. It does NOT
+  touch the guix mirror cache (~/.synaptics/guix/guix-mirror.git) or the
+  master branch's caches (different URL) — safe to run alongside the
+  master-branch torq-compiler build.
+- Channel warnings 'lacks an introduction' / 'not trusted' are expected
+  and fine (user's standing order: untrusted channels OK until the
+  synaptics key + introductions exist).
+- Host machine: 12 cores; the two builds share them (LLVM build at -j12;
+  firmware-side drv's are small — zephyr SDK / srsdk are store-reused).
+
+## Session 2026-11-29 ~01:45 (power-off) — SUPERSEDED by the section above
+This worktree (branch `zephyr`)
 holds everything Synaptics-specific moved out of the guix-zephyr fork
 (commit b91eb7b). FULL notes: ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md
 (read that first!). Below the line, the pre-move guix-synaptics-agent notes
