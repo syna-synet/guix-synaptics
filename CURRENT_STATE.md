@@ -5,6 +5,91 @@ Companion notes: ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md (the fork
 reduction) and ~/.synaptics/guix/guix-synaptics/CURRENT_STATE.md (Session 6:
 torq-compiler gexp fixes + running build — same repo, master branch).
 
+## Session 2026-11-29 20:40–21:30 — ✅ ALL CHECKS DONE. Firmware BUILT,
+npu-profiler.bin BYTE-IDENTICAL to the board-proven image
+
+### Results (the whole point of the fork reduction, verified end-to-end)
+- **torq-compiler (r85c54aj…) LANDED ~20:47**: out frllw00d…,
+  release gq6kip2q…-release. Master's scripts/verify-torq-build.sh:
+  **15 PASS / 2 FAIL, both FAILs fully explained**: binary SIZES differ
+  by +8192 B (libIREECompiler.so ×2 copies) because embedded __FILE__/
+  assert strings now say `…/drv-0/source/…` instead of `…/drv-0/src/…`
+  (the Task-4 layout rename, +2 bytes × ~4M embedded paths; .rodata
+  0x3947710 → 0x39499d0). File lists identical (316/298), text hashes
+  identical, execstack cleared, no cmodel, --version runs, validate-
+  runpath passed, **E2E smoke passed both layouts**.
+- **Firmware BUILT from this branch (HEAD 2cb530a)**:
+  - ws bundle a75llvqx…: release/ = EXACT mirror of gq6kip2q… (298
+    files + 5 firmware symlinks; verified by find-list diff).
+  - firmware out **c4xwc3n1…** + debug **88kgfi1m…**: out/ structure
+    identical to proven 539874ik…; **npu-profiler.bin md5
+    40847339dc29126c2e469a0feb61df71 = BYTE-IDENTICAL to the proven
+    11-26 image** (829,916 B; the one running on the board all
+    afternoon: face 100/100 @4356us, serve+client byte-identical
+    outputs, mbv2 100/100 @5571us). npu-profiler.elf 9,331,684 B.
+    debug/ structure identical (config 59,358 B + npu-profiler.map
+    2,552,171 B; map contents differ only by store-path hashes, same
+    lengths).
+  - ⇒ the new chain (source-built torq release + tarball zephyr base +
+    reworked channels) reproduces the proven firmware bit-for-bit.
+    Board re-validation of MY package is therefore proven by
+    equivalence; the profiler agent's kit-new flow still covers THEIR
+    image package (different tarball, no host/).
+
+### Three real bugs found & fixed by the FIRST real bundle build
+(the 17:24 lowering had never exercised the builder — all three were
+latent in the moved fork-era code until this session):
+1. **e4ac204** — %build-inputs label: pinned guix's add-input-label
+   labels a (package output) input by PACKAGE NAME ONLY
+   (guix/packages.scm:672, "XXX: ugly?") → key is "torq-compiler",
+   not "torq-compiler:release" (that's drv-level/newer-guix). Builder
+   died `(string-append #f "/iree")`.
+2. **3e05e24** — merge-tree used `file-is-symlink?` (not in pinned
+   guile 3.0.9) AND passed `stat` as the file-system-fold stat proc
+   (follows links — defeats symlink recreation). Now `(eq? (stat:type
+   st) 'symlink)` + default lstat, same idiom as pinned
+   copy-recursively.
+3. **2cb530a** — the two-subtree release merge (iree/ + torq/ only,
+   a fork-era .dist-info-skip remnant) silently dropped the
+   source-built release's top-level requirements.txt (297 vs 298).
+   Now merges the whole rel/ tree.
+   Also: **efe3fa2** — the "firmware EXECUTES the prebuilt host tools"
+   comment was stale/wrong: prepare_torq_release.cmake only
+   existence-checks + CHMOD (patched non-fatal) + symlink-creates
+   (patched EEXIST-guarded). The source-built tools' store-path
+   interps are never resolved; "re-linked 0 host tool(s)" is CORRECT
+   (it re-linked the wheel's /lib64 interps in the fork era). The
+   /tmp/.zl/ld.so mechanism (zephyr-build-system) needs a 'libc
+   firmware input — not declared; fine while nothing executes the
+   tools.
+
+### Tarball hygiene (718e079, 51ae71b — zephyr base proven clean)
+- The 14:24 baked zephyr tarball leaked nine *.orig patch backups + a
+  .git worktree pointer (gitdir → host path absent in the sandbox).
+  Repacked twice; final tree n2fvvpg7…: 59,524 files, FILE LIST + md5
+  IDENTICAL to the fork-era package tree (3xfi887y…) modulo the
+  share/doc dir name. Old tarballs: /tmp/zephyr-4.4-684c9e8.tar.xz.
+  bak{,2}. (ws-tarball store-mode fix was the 16:49–50 re-make, per
+  the profiler breadcrumb.)
+
+### MERGE + PUSH status
+- guix-synaptics agent MERGED this branch into master at 20:11
+  (fb5eb6e, at my 074dc0c) + 4dc0799 (.guix-channel → canonical URL).
+- **master is missing 718e079..2cb530a (7 commits, 20:26–21:15) —
+  three of them (e4ac204, 3e05e24, 2cb530a) are REQUIRED or the ws
+  bundle doesn't build from master.** The agent should sync
+  074dc0c..zephyr (or re-merge) before pushing; the tarball repacks
+  are outside git (shared %sources-dir) and already effective.
+- syna-synet/guix-synaptics: still EMPTY at 21:15 (push = the agent).
+  Per user instruction I did NOT push the zephyr branch.
+- guix-zephyr reduced master: pushed previous turn (syna-synet has
+  full=463a838 + master=9a4e9bd).
+
+### Board (unchanged from the 19:30 section — do NOT touch)
+- Proven kit live under the profiler agent (server :8790, keeper
+  ttyUSB3); all live jobs PASS this afternoon; new-kit boot needs a
+  user replug (CM52 dead). SUID wrapper = server/boot copy only.
+
 ## Session 2026-11-29 19:30–21:00 — board LIVE (profiler agent owns it);
 zephyr base proven content-identical; MERGE DONE by guix-synaptics agent
 
