@@ -173,15 +173,18 @@ parse FlatBuffer module files on device.")
      (use-modules (guix build utils) (ice-9 ftw) (rnrs bytevectors) (rnrs unicode) (rnrs io ports) (srfi srfi-13) (srfi srfi-26))
      (define (merge-tree src dst)
        "Merge the contents of directory SRC into DST, creating DST if
-needed; existing files are overwritten.  Symlinks are recreated as
-symlinks: the release tree carries the five firmware tool symlinks,
-and their $ORIGIN resolution depends on the realpath (a symlinked
-main executable resolves $ORIGIN in the target's directory)."
+needed; files are copied as-is, symlinks recreated as symlinks (the
+release tree carries the five firmware tool symlinks, and their
+$ORIGIN resolution depends on the realpath: a symlinked main
+executable resolves $ORIGIN in the target's directory).  The fold
+uses lstat (file-system-fold's default — do NOT pass 'stat, which
+follows links) and classifies via (stat:type st) — pinned guile has
+no file-is-symlink?."
        (define base (string-length src))
        (file-system-fold
         (const #t)
         (lambda (name st _)
-          (if (file-is-symlink? name)
+          (if (eq? (stat:type st) 'symlink)
               (symlink (readlink name)
                        (string-append dst (string-drop name base)))
               (copy-file name (string-append dst (string-drop name base))))
@@ -193,8 +196,7 @@ main executable resolves $ORIGIN in the target's directory)."
         (const #f)
         (const #f)
         #f
-        src
-        stat))
+        src))
      (define (bytes->bv str)
        (u8-list->bytevector (map char->integer (string->list str))))
      (define (find-bv hay needle)
