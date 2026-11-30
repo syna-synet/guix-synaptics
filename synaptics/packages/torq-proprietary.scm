@@ -226,9 +226,9 @@ value) removed."
      (append (package-native-inputs torq-compiler)
              (list torq-hw)))
     (arguments
-     (let ((base (package-arguments torq-compiler))
-           (base-flags (assoc-ref base #:configure-flags))
-           (base-phases (assoc-ref base #:phases)))
+     (let* ((base (package-arguments torq-compiler))
+            (base-flags (assoc-ref base #:configure-flags))
+            (base-phases (assoc-ref base #:phases)))
        (append
         (arguments-delete base '(#:configure-flags #:phases))
         (list
