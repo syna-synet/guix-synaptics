@@ -1,0 +1,1870 @@
+From b32ca6c0297fadea7561cef4fb2c440caae855a6 Mon Sep 17 00:00:00 2001
+From: Akhil Nerella <Akhil.Nerella@synaptics.com>
+Date: Wed, 18 Nov 2026 19:38:13 +0000
+Subject: [PATCH] flash_mspi_nand_buf_ecc_rev
+
+---
+ drivers/flash/CMakeLists.txt          |    1 +
+ drivers/flash/Kconfig.mspi            |   11 +
+ drivers/flash/flash_mspi_nand.c       | 1618 +++++++++++++++++++++++++
+ dts/bindings/mtd/jedec,mspi-nand.yaml |  188 +++
+ 4 files changed, 1818 insertions(+)
+ create mode 100644 drivers/flash/flash_mspi_nand.c
+ create mode 100644 dts/bindings/mtd/jedec,mspi-nand.yaml
+
+diff --git a/drivers/flash/CMakeLists.txt b/drivers/flash/CMakeLists.txt
+index a058d84b74b..37c3c8c0c3e 100644
+--- a/drivers/flash/CMakeLists.txt
++++ b/drivers/flash/CMakeLists.txt
+@@ -40,6 +40,7 @@ zephyr_library_sources_ifdef(CONFIG_FLASH_MCUX_XSPI flash_mcux_xspi.c)
+ zephyr_library_sources_ifdef(CONFIG_FLASH_MSPI_ATXP032 flash_mspi_atxp032.c)
+ zephyr_library_sources_ifdef(CONFIG_FLASH_MSPI_EMUL_DEVICE flash_mspi_emul_device.c)
+ zephyr_library_sources_ifdef(CONFIG_FLASH_MSPI_IS25XX0XX flash_mspi_is25xX0xx.c)
++zephyr_library_sources_ifdef(CONFIG_FLASH_MSPI_NAND flash_mspi_nand.c)
+ zephyr_library_sources_ifdef(CONFIG_FLASH_MSPI_NOR flash_mspi_nor.c)
+ zephyr_library_sources_ifdef(CONFIG_FLASH_NPCX_FIU_NOR flash_npcx_fiu_nor.c)
+ zephyr_library_sources_ifdef(CONFIG_FLASH_NPCX_FIU_QSPI flash_npcx_fiu_qspi.c)
+diff --git a/drivers/flash/Kconfig.mspi b/drivers/flash/Kconfig.mspi
+index 2d558f238e2..b66cf0fce5c 100644
+--- a/drivers/flash/Kconfig.mspi
++++ b/drivers/flash/Kconfig.mspi
+@@ -38,6 +38,17 @@ config FLASH_MSPI_IS25XX0XX
+ 	select FLASH_JESD216
+ 	select MSPI_AMBIQ_CONTROLLER if SOC_FAMILY_AMBIQ
+ 
++menuconfig FLASH_MSPI_NAND
++	bool "Generic MSPI NAND Flash"
++	default y
++	depends on DT_HAS_JEDEC_MSPI_NAND_ENABLED
++	select FLASH_MSPI
++	select FLASH_HAS_EXPLICIT_ERASE
++	select FLASH_HAS_PAGE_LAYOUT
++	select FLASH_HAS_EX_OP
++	select FLASH_JESD216
++	select CRC
++
+ menuconfig FLASH_MSPI_NOR
+ 	bool "Generic MSPI NOR Flash"
+ 	default y
+diff --git a/drivers/flash/flash_mspi_nand.c b/drivers/flash/flash_mspi_nand.c
+new file mode 100644
+index 00000000000..ff0d2c0b9bc
+--- /dev/null
++++ b/drivers/flash/flash_mspi_nand.c
+@@ -0,0 +1,1618 @@
++/*
++ * Copyright (c) 2026 Synaptics Incorporated
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#define DT_DRV_COMPAT jedec_mspi_nand
++
++#include <errno.h>
++#include <string.h>
++
++#include <zephyr/drivers/flash.h>
++#include <zephyr/drivers/mspi.h>
++#include <zephyr/drivers/mspi/devicetree.h>
++#include <zephyr/logging/log.h>
++#include <zephyr/pm/device.h>
++#include <zephyr/pm/device_runtime.h>
++#include <zephyr/sys/__assert.h>
++#include <zephyr/sys/crc.h>
++#include <zephyr/sys/util.h>
++
++#include "spi_nand.h"
++
++LOG_MODULE_REGISTER(flash_mspi_nand, CONFIG_FLASH_LOG_LEVEL);
++
++
++/** Quad Enable (GigaDevice/Foresee/Macronix style parts); IO2/IO3 become data pins */
++#define SPI_NAND_FEATURE_CONFIG_QE BIT(0)
++
++struct spi_nand_geometry {
++	uint32_t flash_size;
++	uint32_t block_size;
++	uint32_t planes_per_lun;
++};
++
++struct spi_nand_timing {
++	uint32_t page_read_us;
++	uint32_t page_program_us;
++	uint32_t block_erase_us;
++	uint32_t reset_us;
++	uint32_t reset_recovery_us;
++};
++
++struct spi_nand_protocol {
++	uint8_t read_opcode;
++	uint8_t write_opcode;
++	uint8_t read_addr_len;
++	uint8_t prog_load_addr_len;
++	uint8_t row_addr_len;
++	uint8_t read_dummy_cycles;
++	uint8_t continuous_dummy_cycles;
++	bool read_plane_select;
++	bool program_plane_select;
++};
++
++struct spi_nand_identity {
++	const uint8_t *jedec_id;
++	uint8_t jedec_id_len;
++	bool jedec_id_specified;
++	uint8_t read_id_dummy_cycles;
++};
++
++struct spi_nand_ecc {
++	const uint32_t *corrected;
++	const uint32_t *uncorrectable;
++	const uint32_t *refresh;
++	uint8_t corrected_len;
++	uint8_t uncorrectable_len;
++	uint8_t refresh_len;
++	uint8_t status_mask;
++};
++
++struct flash_mspi_nand_config {
++	const struct device *bus;
++	const struct flash_parameters *parameters;
++	struct mspi_dev_id dev_id;
++	struct mspi_dev_cfg mspi_cfg;
++	struct spi_nand_geometry geometry;
++	struct spi_nand_timing timing;
++	struct spi_nand_protocol protocol;
++	struct spi_nand_identity identity;
++	struct spi_nand_ecc ecc;
++	bool disable_block_protection;
++	uint8_t bad_block_marker_len;
++	uint8_t block_prot_mask;
++	bool continuous_read;
++#ifdef CONFIG_FLASH_PAGE_LAYOUT
++	struct flash_pages_layout layout;
++#endif
++};
++
++/* Page size is validated as a power of two at build time. */
++static inline uint8_t nand_page_shift(const struct flash_mspi_nand_config *config)
++{
++	return (uint8_t)__builtin_ctz(config->parameters->write_block_size);
++}
++
++static inline uint32_t nand_page_offset_mask(const struct flash_mspi_nand_config *config)
++{
++	return config->parameters->write_block_size - 1U;
++}
++
++static inline uint32_t nand_plane_for_block(const struct flash_mspi_nand_config *config,
++					    uint32_t block_number)
++{
++	if (config->geometry.planes_per_lun <= 1U) {
++		return 0U;
++	}
++	return block_number % config->geometry.planes_per_lun;
++}
++
++static inline uint8_t nand_plane_shift(const struct flash_mspi_nand_config *config)
++{
++	return nand_page_shift(config) + 1U;
++}
++
++static inline uint32_t nand_plane_column_bit(const struct flash_mspi_nand_config *config,
++					     uint32_t block_number)
++{
++	return nand_plane_for_block(config, block_number) << nand_plane_shift(config);
++}
++
++static inline uint32_t nand_block_for_page(const struct flash_mspi_nand_config *config,
++					   uint32_t page_address)
++{
++	return page_address / (config->geometry.block_size / config->parameters->write_block_size);
++}
++
++struct flash_mspi_nand_data {
++	struct k_sem sem;
++	struct mspi_xfer xfer;
++	struct mspi_xfer_packet packet;
++	enum mspi_io_mode last_io_mode;
++	uint8_t last_ecc_status;
++	bool ecc_disabled;
++};
++
++#ifndef FLASH_EX_OP_ECC_SET
++#define FLASH_EX_OP_ECC_SET 0xE001
++#endif
++#ifndef FLASH_EX_OP_ECC_GET_STATUS
++#define FLASH_EX_OP_ECC_GET_STATUS 0xE002
++#endif
++#ifndef SPI_NAND_FEATURE_CONFIG_BUF
++#define SPI_NAND_FEATURE_CONFIG_BUF BIT(3)
++#endif
++
++/*
++ * Buffer read (BUF=1) is the normal mode. Continuous read (BUF=0) is only used for a page-aligned
++ * run of at least this many whole pages.
++ */
++#define NAND_CONT_READ_MIN_PAGES 4U
++
++#define NAND_ACCESS_ADDRESSED BIT(0)
++#define NAND_ACCESS_8BIT_ADDR BIT(1)
++#define NAND_ACCESS_16BIT_ADDR BIT(2)
++#define NAND_ACCESS_24BIT_ADDR BIT(3)
++#define NAND_ACCESS_32BIT_ADDR BIT(4)
++#define NAND_ACCESS_WRITE BIT(5)
++
++#define BAD_BLOCK_MARKER_OFFSET 0x00
++#define BAD_BLOCK_MARKER_MAX_LEN 8
++#define SPI_NAND_JEDEC_ID_LEN 3
++
++static int acquire_device(const struct device *dev)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	struct flash_mspi_nand_data *const data = dev->data;
++	int rc;
++
++	k_sem_take(&data->sem, K_FOREVER);
++
++	rc = pm_device_runtime_get(config->bus);
++	if (rc < 0) {
++		LOG_ERR("pm_device_runtime_get() failed: %d", rc);
++		k_sem_give(&data->sem);
++		return rc;
++	}
++
++	/* This acquires the MSPI controller and configures it for this device. */
++	rc = mspi_dev_config(config->bus, &config->dev_id, MSPI_DEVICE_CONFIG_ALL,
++			     &config->mspi_cfg);
++	if (rc < 0) {
++		LOG_ERR("mspi_dev_config() failed: %d", rc);
++		(void)pm_device_runtime_put(config->bus);
++		k_sem_give(&data->sem);
++		return rc;
++	}
++
++	/* mspi_dev_config(ALL) restored the DTS IO mode, keep the cache in sync. */
++	data->last_io_mode = config->mspi_cfg.io_mode;
++
++	LOG_DBG("Acquired MSPI NAND device %s on bus %s", dev->name, config->bus->name);
++	return 0;
++}
++
++static void release_device(const struct device *dev)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	struct flash_mspi_nand_data *const data = dev->data;
++	int rc;
++
++	rc = mspi_get_channel_status(config->bus, 0);
++	if (rc < 0) {
++		LOG_ERR("mspi_get_channel_status() failed during release: %d", rc);
++	}
++
++	rc = pm_device_runtime_put(config->bus);
++	if (rc < 0) {
++		LOG_ERR("pm_device_runtime_put() failed: %d", rc);
++	}
++
++	k_sem_give(&data->sem);
++}
++
++static uint8_t get_addr_len(unsigned int access)
++{
++	if ((access & NAND_ACCESS_32BIT_ADDR) != 0U) {
++		return 4;
++	}
++	if ((access & NAND_ACCESS_24BIT_ADDR) != 0U) {
++		return 3;
++	}
++	if ((access & NAND_ACCESS_16BIT_ADDR) != 0U) {
++		return 2;
++	}
++	if ((access & NAND_ACCESS_8BIT_ADDR) != 0U) {
++		return 1;
++	}
++
++	return 0;
++}
++
++static int mspi_nand_apply_io_mode(const struct device *dev, enum mspi_io_mode io_mode)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	struct flash_mspi_nand_data *data = dev->data;
++	struct mspi_dev_cfg cfg = config->mspi_cfg;
++	int ret;
++
++	if (data->last_io_mode == io_mode) {
++		return 0;
++	}
++
++	cfg.io_mode = io_mode;
++	ret = mspi_dev_config(config->bus, &config->dev_id, MSPI_DEVICE_CONFIG_IO_MODE, &cfg);
++	if (ret < 0) {
++		LOG_ERR("mspi_dev_config() for %s IO mode failed: %d", dev->name, ret);
++		return ret;
++	}
++
++	data->last_io_mode = io_mode;
++	return 0;
++}
++
++static enum mspi_io_mode mspi_nand_access_io_mode(const struct flash_mspi_nand_config *config,
++						      uint8_t opcode)
++{
++	if (config->mspi_cfg.io_mode == MSPI_IO_MODE_SINGLE) {
++		return MSPI_IO_MODE_SINGLE;
++	}
++
++	switch (opcode) {
++	case SPI_NAND_CMD_RESET:
++	case SPI_NAND_CMD_WRITE_ENABLE:
++	case SPI_NAND_CMD_GET_FEATURE:
++	case SPI_NAND_CMD_SET_FEATURE:
++	case SPI_NAND_CMD_PAGE_READ:
++	case SPI_NAND_CMD_PROGRAM_EXECUTE:
++	case SPI_NAND_CMD_BLOCK_ERASE:
++	case SPI_NAND_CMD_READ_ID:
++		return MSPI_IO_MODE_SINGLE;
++	default:
++		return config->mspi_cfg.io_mode;
++	}
++}
++
++static int mspi_nand_access(const struct device *dev, uint8_t opcode, unsigned int access,
++			    off_t addr, void *data_buf, size_t length, uint8_t dummy_cycles)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	struct flash_mspi_nand_data *data = dev->data;
++	bool is_write = (access & NAND_ACCESS_WRITE) != 0U;
++	uint8_t address_len = 0;
++	enum mspi_io_mode io_mode;
++	int ret;
++
++	io_mode = mspi_nand_access_io_mode(config, opcode);
++	ret = mspi_nand_apply_io_mode(dev, io_mode);
++	if (ret != 0) {
++		return ret;
++	}
++
++	memset(&data->xfer, 0, sizeof(data->xfer));
++	memset(&data->packet, 0, sizeof(data->packet));
++
++	if ((access & NAND_ACCESS_ADDRESSED) != 0U) {
++		address_len = get_addr_len(access);
++	}
++
++	data->xfer.xfer_mode = MSPI_PIO;
++	data->xfer.cmd_length = 1;
++	data->xfer.addr_length = address_len;
++	data->xfer.num_packet = 1;
++	data->xfer.packets = &data->packet;
++	data->xfer.rx_dummy = dummy_cycles;
++	data->xfer.tx_dummy = 0;
++
++	data->packet.cmd = opcode;
++	data->packet.address = addr;
++	data->packet.data_buf = data_buf;
++	data->packet.num_bytes = length;
++	data->packet.dir = is_write ? MSPI_TX : MSPI_RX;
++	LOG_DBG("MSPI NAND access: opcode=0x%02X, access=0x%02X, addr=0x%08lx, length=%zu, dir=%s, dummy=%u, io_mode=%d",
++		opcode, access, (long)addr, length, is_write ? "TX" : "RX", dummy_cycles,
++		io_mode);
++	return mspi_transceive(config->bus, &config->dev_id, &data->xfer);
++}
++
++#define mspi_nand_cmd_read(dev, opcode, dest, length) \
++	mspi_nand_access(dev, opcode, 0, 0, dest, length, 0)
++
++#define mspi_nand_cmd_read_dummy(dev, opcode, dest, length, dummy) \
++	mspi_nand_access(dev, opcode, 0, 0, dest, length, dummy)
++
++#define mspi_nand_cmd_write(dev, opcode) \
++	mspi_nand_access(dev, opcode, NAND_ACCESS_WRITE, 0, NULL, 0, 0)
++
++static int mspi_nand_get_feature(const struct device *dev, uint8_t reg, uint8_t *feature)
++{
++	uint8_t val = 0;
++	int ret;
++
++	ret = mspi_nand_access(dev, SPI_NAND_CMD_GET_FEATURE,
++			       NAND_ACCESS_ADDRESSED | NAND_ACCESS_8BIT_ADDR, reg, &val, 1, 0);
++	if (ret == 0) {
++		*feature = val;
++	}
++	return ret;
++}
++
++static int mspi_nand_write_enable(const struct device *dev)
++{
++	uint8_t status;
++	int ret;
++
++	ret = mspi_nand_cmd_write(dev, SPI_NAND_CMD_WRITE_ENABLE);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_STATUS, &status);
++	if (ret != 0) {
++		return ret;
++	}
++
++	if ((status & SPI_NAND_FEATURE_STATUS_WEL) == 0U) {
++		LOG_ERR("WEL not set after WRITE_ENABLE (status=0x%02X)", status);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static int mspi_nand_set_feature(const struct device *dev, uint8_t reg, uint8_t feature)
++{
++	int ret;
++
++	/* Many SPI NAND parts require WREN before SET_FEATURE. */
++	ret = mspi_nand_write_enable(dev);
++	if (ret != 0) {
++		return ret;
++	}
++
++	return mspi_nand_access(dev, SPI_NAND_CMD_SET_FEATURE,
++				NAND_ACCESS_WRITE | NAND_ACCESS_ADDRESSED | NAND_ACCESS_8BIT_ADDR,
++				reg, &feature, 1, 0);
++}
++
++static int mspi_nand_wait_until_ready(const struct device *dev, const char *op,
++				      uint32_t timeout_us, uint32_t poll_us, uint8_t *status)
++{
++	k_ticks_t t = k_uptime_ticks();
++	k_timepoint_t timeout;
++	int ret;
++
++	timeout = sys_timepoint_calc(K_USEC(timeout_us));
++	do {
++		ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_STATUS, status);
++		if (ret != 0) {
++			LOG_ERR("Status read failed during %s: %d", op, ret);
++			return ret;
++		}
++
++		if ((*status & SPI_NAND_FEATURE_STATUS_OIP) == 0U) {
++			t = k_uptime_ticks() - t;
++			LOG_DBG("Ready after %u us (Op %s, Status %02X)", k_ticks_to_us_near32(t),
++				op, *status);
++			return ret;
++		}
++		LOG_DBG("Waiting for %s: status=0x%02X, OIP still set", op, *status);
++		k_sleep(K_USEC(poll_us));
++	} while (!sys_timepoint_expired(timeout));
++
++	LOG_ERR("Ready timeout (Op %s, Status %02X, timeout_us=%u, poll_us=%u)",
++		op, *status, timeout_us, poll_us);
++	return -ETIMEDOUT;
++}
++
++static bool nand_ecc_value_listed(const uint32_t *values, uint8_t len, uint32_t value)
++{
++	for (uint8_t i = 0; i < len; i++) {
++		if (values[i] == value) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/* Decode the ECC field of a status byte and map it to a return code. */
++static int mspi_nand_check_ecc(const struct device *dev, uint8_t status, uint32_t page)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	struct flash_mspi_nand_data *data = dev->data;
++	uint8_t ecc_status;
++
++	ecc_status = (status & config->ecc.status_mask) >> __builtin_ctz(config->ecc.status_mask);
++	data->last_ecc_status = ecc_status;
++
++	if (nand_ecc_value_listed(config->ecc.uncorrectable, config->ecc.uncorrectable_len,
++				  ecc_status)) {
++		LOG_WRN("ECC uncorrectable error on page %06x (ecc=%u)", page, ecc_status);
++		return -EBADMSG;
++	}
++	if (nand_ecc_value_listed(config->ecc.refresh, config->ecc.refresh_len, ecc_status)) {
++		LOG_DBG("ECC errors corrected on page %06x, refresh advised (ecc=%u)",
++			page, ecc_status);
++	} else if (nand_ecc_value_listed(config->ecc.corrected, config->ecc.corrected_len,
++					 ecc_status)) {
++		LOG_DBG("ECC errors corrected on page %06x (ecc=%u)", page, ecc_status);
++	} else if (ecc_status != 0U) {
++		LOG_ERR("Unknown ECC status %u on page %06x", ecc_status, page);
++		return -EIO;
++	}
++
++	return 0;
++}
++
++static int mspi_nand_page_read_to_cache(const struct device *dev, uint32_t page)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint8_t status;
++	unsigned int access = NAND_ACCESS_ADDRESSED;
++	int ret;
++
++	LOG_DBG("Page read to cache: page=0x%08x", page);
++
++	switch (config->protocol.row_addr_len) {
++		case 1:
++		access |= NAND_ACCESS_8BIT_ADDR;
++		break;
++		case 2:
++		access |= NAND_ACCESS_16BIT_ADDR;
++		break;
++		case 4:
++		access |= NAND_ACCESS_32BIT_ADDR;
++		break;
++		case 3:
++		default:
++		access |= NAND_ACCESS_24BIT_ADDR;
++		break;
++	}
++
++	ret = mspi_nand_access(dev, SPI_NAND_CMD_PAGE_READ, access, page, NULL, 0, 0);
++	if (ret != 0) {
++		LOG_ERR("PAGE_READ failed for page 0x%08x: %d", page, ret);
++		return ret;
++	}
++
++	ret = mspi_nand_wait_until_ready(dev, "read", config->timing.page_read_us, 10, &status);
++	if (ret != 0) {
++		LOG_ERR("Page read ready wait failed for page 0x%08x: %d", page, ret);
++		return ret;
++	}
++
++	/*
++	 * Skip ECC-status interpretation while on-die ECC is off (run-time ECC_SET or the
++	 * ONFI/OTP parameter-page read): the status bits are not valid then.
++	 */
++	if (((struct flash_mspi_nand_data *)dev->data)->ecc_disabled) {
++		return 0;
++	}
++
++	return mspi_nand_check_ecc(dev, status, page);
++}
++
++static int mspi_nand_read_from_cache(const struct device *dev, uint32_t block_number,
++				     uint16_t offset, void *dest, size_t size)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	unsigned int access = NAND_ACCESS_ADDRESSED;
++	uint32_t column = offset;
++	int ret;
++
++	switch (config->protocol.read_addr_len) {
++	case 1:
++		access |= NAND_ACCESS_8BIT_ADDR;
++		break;
++	case 3:
++		access |= NAND_ACCESS_24BIT_ADDR;
++		break;
++	case 4:
++		access |= NAND_ACCESS_32BIT_ADDR;
++		break;
++	case 2:
++	default:
++		access |= NAND_ACCESS_16BIT_ADDR;
++		break;
++	}
++
++	if (config->protocol.read_plane_select) {
++		column |= nand_plane_column_bit(config, block_number);
++	}
++
++	LOG_DBG("Read cache: opcode=0x%02X, access=0x%02X, col=0x%04X, size=%zu, dummy=%u",
++		config->protocol.read_opcode, access, column, size,
++		config->protocol.read_dummy_cycles);
++	ret = mspi_nand_access(dev, config->protocol.read_opcode, access, column, dest, size,
++			       config->protocol.read_dummy_cycles);
++	if (ret == 0 && size > 0) {
++		LOG_HEXDUMP_DBG(dest, MIN(size, 16U), "Read cache data");
++	}
++	return ret;
++}
++
++static int mspi_nand_set_buf(const struct device *dev, bool buffer_mode)
++{
++	uint8_t cfg;
++	int ret;
++
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &cfg);
++	if (ret != 0) {
++		return ret;
++	}
++
++	if (((cfg & SPI_NAND_FEATURE_CONFIG_BUF) != 0U) != buffer_mode) {
++		if (buffer_mode) {
++			cfg |= (uint8_t)SPI_NAND_FEATURE_CONFIG_BUF;
++		} else {
++			cfg &= (uint8_t)~SPI_NAND_FEATURE_CONFIG_BUF;
++			cfg |= (uint8_t)SPI_NAND_FEATURE_CONFIG_ECC_EN;
++		}
++
++		ret = mspi_nand_set_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, cfg);
++		if (ret != 0) {
++			return ret;
++		}
++
++		ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &cfg);
++		if (ret != 0) {
++			return ret;
++		}
++	}
++
++	if (((cfg & SPI_NAND_FEATURE_CONFIG_BUF) != 0U) != buffer_mode) {
++		LOG_ERR("BUF bit did not change to %u (config=0x%02X)", buffer_mode, cfg);
++		return buffer_mode ? -EIO : -ENOTSUP;
++	}
++
++	if (!buffer_mode && ((cfg & SPI_NAND_FEATURE_CONFIG_ECC_EN) == 0U)) {
++		LOG_ERR("BUF=0, ECC off not supported (config=0x%02X)", cfg);
++		(void)mspi_nand_set_buf(dev, true);
++		return -ENOTSUP;
++	}
++
++	LOG_DBG("Read mode now %s (config=0x%02X)",
++		buffer_mode ? "BUFFER (BUF=1)" : "CONTINUOUS (BUF=0)", cfg);
++
++	return 0;
++}
++
++static int mspi_nand_read_continuous(const struct device *dev, uint32_t page, void *dest,
++				     size_t size)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint8_t status;
++	int ret;
++	uint8_t dummy = config->protocol.continuous_dummy_cycles;
++
++	LOG_DBG("Continuous read: start page=0x%08x, %zu bytes (%zu page(s)), opcode=0x%02X, dummy=%u",
++		page, size, (size + nand_page_offset_mask(config)) >> nand_page_shift(config),
++		config->protocol.read_opcode, dummy);
++
++	ret = mspi_nand_page_read_to_cache(dev, page);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_access(dev, config->protocol.read_opcode, 0, 0, dest, size, dummy);
++	if (ret != 0) {
++		LOG_ERR("Continuous read failed at page 0x%08x (%zu bytes): %d", page, size, ret);
++		return ret;
++	}
++
++	/* ECC status after the stream; the chip may still be fetching the next page. */
++	ret = mspi_nand_wait_until_ready(dev, "cont read", config->timing.page_read_us, 10,
++					 &status);
++	if (ret != 0) {
++		return ret;
++	}
++
++	return mspi_nand_check_ecc(dev, status,
++				   page + (uint32_t)((size - 1U) >> nand_page_shift(config)));
++}
++
++static int mspi_nand_read_continuous_burst(const struct device *dev, uint32_t page, void *dest,
++					   size_t size)
++{
++	int ret;
++	int restore;
++
++	ret = mspi_nand_set_buf(dev, false);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_read_continuous(dev, page, dest, size);
++
++	restore = mspi_nand_set_buf(dev, true);
++
++	return (ret != 0) ? ret : restore;
++}
++
++static bool valid_region(const struct device *dev, off_t addr, size_t size)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++
++	if ((addr < 0) || (addr >= config->geometry.flash_size) ||
++	    (size > config->geometry.flash_size) ||
++	    ((config->geometry.flash_size - addr) < size)) {
++		return false;
++	}
++
++	return true;
++}
++
++static int api_read(const struct device *dev, off_t addr, void *dest, size_t size)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	struct flash_mspi_nand_data *data = dev->data;
++	uint8_t *dest_u8 = dest;
++	uint32_t page_address;
++	uint32_t block_number;
++	uint16_t page_offset;
++	uint16_t bytes_to_end;
++	uint16_t bytes_to_read;
++	int ret = 0;
++	LOG_DBG("Reading %zu bytes from address 0x%08lx", size, (long)addr);
++	if (size == 0) {
++		return 0;
++	}
++
++	if (dest == NULL) {
++		return -EINVAL;
++	}
++
++	if (!valid_region(dev, addr, size)) {
++		return -EINVAL;
++	}
++
++	ret = acquire_device(dev);
++	if (ret < 0) {
++		return ret;
++	}
++
++	while (size > 0) {
++		page_address = addr >> nand_page_shift(config);
++		block_number = nand_block_for_page(config, page_address);
++		page_offset = addr & nand_page_offset_mask(config);
++		bytes_to_end = config->parameters->write_block_size - page_offset;
++		bytes_to_read = MIN(size, bytes_to_end);
++
++		if (config->continuous_read && !data->ecc_disabled && (page_offset == 0U) &&
++		    ((size >> nand_page_shift(config)) >= NAND_CONT_READ_MIN_PAGES)) {
++			const size_t len = (size >> nand_page_shift(config)) << nand_page_shift(config);
++
++			ret = mspi_nand_read_continuous_burst(dev, page_address, dest_u8, len);
++			if (ret != 0) {
++				break;
++			}
++
++			dest_u8 += len;
++			addr += len;
++			size -= len;
++			continue;
++		}
++
++		LOG_DBG("Buffer read: page=0x%08x, offset=%u, %u bytes", page_address,
++			page_offset, bytes_to_read);
++
++		ret = mspi_nand_page_read_to_cache(dev, page_address);
++		if (ret != 0) {
++			break;
++		}
++
++		ret = mspi_nand_read_from_cache(dev, block_number, page_offset, dest_u8,
++						bytes_to_read);
++		if (ret != 0) {
++			break;
++		}
++
++		dest_u8 += bytes_to_read;
++		addr += bytes_to_read;
++		size -= bytes_to_read;
++	}
++
++	release_device(dev);
++	return ret;
++}
++
++static int api_write(const struct device *dev, off_t addr, const void *src, size_t size)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint32_t write_block = config->parameters->write_block_size;
++	uint8_t *src_u8 = (void *)src;
++	uint32_t page_address;
++	uint8_t status;
++	unsigned int access = NAND_ACCESS_WRITE | NAND_ACCESS_ADDRESSED;
++	int ret = 0;
++	LOG_DBG("Writing %zu bytes to address 0x%08lx", size, (long)addr);
++	if (size == 0) {
++		return 0;
++	}
++
++	if (src == NULL) {
++		return -EINVAL;
++	}
++
++	if (!valid_region(dev, addr, size) || (addr % write_block) || (size % write_block)) {
++		return -EINVAL;
++	}
++
++	switch (config->protocol.prog_load_addr_len) {
++	case 1:
++		access |= NAND_ACCESS_8BIT_ADDR;
++		break;
++	case 3:
++		access |= NAND_ACCESS_24BIT_ADDR;
++		break;
++	case 4:
++		access |= NAND_ACCESS_32BIT_ADDR;
++		break;
++	case 2:
++	default:
++		access |= NAND_ACCESS_16BIT_ADDR;
++		break;
++	}
++
++	ret = acquire_device(dev);
++	if (ret < 0) {
++		return ret;
++	}
++
++	while (size > 0) {
++		uint32_t column = 0;
++		uint32_t block_number;
++
++		ret = mspi_nand_write_enable(dev);
++		if (ret != 0) {
++			break;
++		}
++
++		page_address = addr >> nand_page_shift(config);
++		block_number = nand_block_for_page(config, page_address);
++
++		if (config->protocol.program_plane_select) {
++			column |= nand_plane_column_bit(config, block_number);
++		}
++
++		ret = mspi_nand_access(dev, config->protocol.write_opcode, access, column, src_u8,
++				       write_block, 0);
++		if (ret != 0) {
++			break;
++		}
++
++		ret = mspi_nand_access(dev, SPI_NAND_CMD_PROGRAM_EXECUTE,
++				      NAND_ACCESS_WRITE | NAND_ACCESS_ADDRESSED |
++				      (config->protocol.row_addr_len == 4 ? NAND_ACCESS_32BIT_ADDR :
++				       config->protocol.row_addr_len == 2 ? NAND_ACCESS_16BIT_ADDR :
++				       config->protocol.row_addr_len == 1 ? NAND_ACCESS_8BIT_ADDR :
++				       NAND_ACCESS_24BIT_ADDR),
++				      page_address, NULL, 0, 0);
++		if (ret != 0) {
++			break;
++		}
++
++		ret = mspi_nand_wait_until_ready(dev, "write", config->timing.page_program_us,
++						100, &status);
++		if (ret != 0) {
++			break;
++		}
++		if (status & SPI_NAND_FEATURE_STATUS_PROGRAM_FAIL) {
++			LOG_ERR("Program fail: status=0x%02X, page=0x%08x, addr=0x%08lx",
++				status, page_address, (long)addr);
++			ret = -EIO;
++			break;
++		}
++
++		src_u8 += write_block;
++		size -= write_block;
++		addr += write_block;
++	}
++
++	release_device(dev);
++	return ret;
++}
++
++static int api_erase(const struct device *dev, off_t addr, size_t size)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint32_t page_address;
++	uint8_t status;
++	int ret = 0;
++
++	LOG_DBG("Erase request: addr=0x%08lx, size=%zu, block_size=%u, flash_size=%u, row_addr_len=%u",
++		(long)addr, size, config->geometry.block_size, config->geometry.flash_size,
++		config->protocol.row_addr_len);
++	if (size == 0) {
++		LOG_DBG("Erase request size is zero, skipping");
++		return 0;
++	}
++
++	if (!valid_region(dev, addr, size)) {
++		LOG_ERR("Erase invalid region: addr=0x%08lx, size=%zu, flash_size=%u",
++			(long)addr, size, config->geometry.flash_size);
++		return -EINVAL;
++	}
++	if ((addr % config->geometry.block_size) != 0U) {
++		LOG_ERR("Erase addr not block-aligned: addr=0x%08lx, block_size=%u",
++			(long)addr, config->geometry.block_size);
++		return -EINVAL;
++	}
++	if ((size % config->geometry.block_size) != 0U) {
++		LOG_ERR("Erase size not block-multiple: size=%zu, block_size=%u",
++			size, config->geometry.block_size);
++		return -EINVAL;
++	}
++
++	ret = acquire_device(dev);
++	if (ret < 0) {
++		return ret;
++	}
++
++	while (size > 0) {
++		page_address = addr >> nand_page_shift(config);
++		LOG_DBG("Erasing block at addr=0x%08lx, page_address=0x%08x, remaining=%zu",
++			(long)addr, page_address, size);
++
++		ret = mspi_nand_write_enable(dev);
++		if (ret != 0) {
++			LOG_ERR("WRITE_ENABLE failed for erase at 0x%08lx: %d", (long)addr, ret);
++			break;
++		}
++
++		ret = mspi_nand_access(dev, SPI_NAND_CMD_BLOCK_ERASE,
++				      NAND_ACCESS_ADDRESSED |
++				      (config->protocol.row_addr_len == 4 ? NAND_ACCESS_32BIT_ADDR :
++				       config->protocol.row_addr_len == 2 ? NAND_ACCESS_16BIT_ADDR :
++				       config->protocol.row_addr_len == 1 ? NAND_ACCESS_8BIT_ADDR :
++				       NAND_ACCESS_24BIT_ADDR),
++				      page_address, NULL, 0, 0);
++		if (ret != 0) {
++			LOG_ERR("BLOCK_ERASE command failed: addr=0x%08lx, page=0x%08x, ret=%d",
++				(long)addr, page_address, ret);
++			break;
++		}
++
++		ret = mspi_nand_wait_until_ready(dev, "erase", config->timing.block_erase_us, 500,
++						&status);
++		if (ret != 0) {
++			LOG_ERR("Erase ready wait failed: addr=0x%08lx, page=0x%08x, ret=%d",
++				(long)addr, page_address, ret);
++			break;
++		}
++		LOG_DBG("Erase status after wait: status=0x%02X at page 0x%08x", status, page_address);
++		if (status & SPI_NAND_FEATURE_STATUS_ERASE_FAIL) {
++			LOG_ERR("Erase fail : status=0x%02X, addr=0x%08lx, page=0x%08x",
++				status, (long)addr, page_address);
++			ret = -EIO;
++			break;
++		}
++
++		addr += config->geometry.block_size;
++		size -= config->geometry.block_size;
++	}
++
++	release_device(dev);
++	LOG_DBG("Erase complete with ret=%d, final_addr=0x%08lx, remaining=%zu",
++		ret, (long)addr, size);
++	return ret;
++}
++
++static int mspi_nand_reset(const struct device *dev)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint8_t status;
++	int ret;
++
++	ret = mspi_nand_cmd_write(dev, SPI_NAND_CMD_RESET);
++	if (ret != 0) {
++		return ret;
++	}
++
++	if (config->timing.reset_recovery_us > 0) {
++		k_sleep(K_USEC(config->timing.reset_recovery_us));
++	}
++
++	return mspi_nand_wait_until_ready(dev, "reset", config->timing.reset_us, 100, &status);
++}
++
++#if defined(CONFIG_FLASH_PAGE_LAYOUT)
++static void api_page_layout(const struct device *dev,
++			    const struct flash_pages_layout **layout, size_t *layout_size)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++
++	*layout = &config->layout;
++	*layout_size = 1;
++}
++#endif
++
++#if defined(CONFIG_FLASH_EX_OP_ENABLED)
++static int api_is_bad_block(const struct device *dev, off_t addr, enum flash_block_status *status)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	const uint32_t bad_block_marker_offset =
++		config->parameters->write_block_size + BAD_BLOCK_MARKER_OFFSET;
++	uint32_t page_address;
++	uint8_t bad_block_marker[BAD_BLOCK_MARKER_MAX_LEN];
++	int ret;
++
++	if (!valid_region(dev, addr, 1) || (addr % config->geometry.block_size)) {
++		return -EINVAL;
++	}
++
++	page_address = addr >> nand_page_shift(config);
++	ret = mspi_nand_page_read_to_cache(dev, page_address);
++	if ((ret != 0) && (ret != -EBADMSG)) {
++		return ret;
++	}
++
++	ret = mspi_nand_read_from_cache(dev, nand_block_for_page(config, page_address),
++					 bad_block_marker_offset, bad_block_marker,
++					 config->bad_block_marker_len);
++	if (ret != 0) {
++		return ret;
++	}
++
++	*status = FLASH_BLOCK_GOOD;
++	for (uint8_t i = 0; i < config->bad_block_marker_len; i++) {
++		if (bad_block_marker[i] != 0xff) {
++			*status = FLASH_BLOCK_BAD;
++			break;
++		}
++	}
++	return 0;
++}
++
++static int api_mark_bad_block(const struct device *dev, off_t addr)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	const uint32_t bad_block_marker_offset =
++		config->parameters->write_block_size + BAD_BLOCK_MARKER_OFFSET;
++	uint8_t bad_block_marker[BAD_BLOCK_MARKER_MAX_LEN] = {0};
++	uint32_t page_address;
++	uint32_t column = bad_block_marker_offset;
++	enum flash_block_status block_status;
++	uint8_t status;
++	int ret;
++
++	if (!valid_region(dev, addr, 1) || (addr % config->geometry.block_size)) {
++		return -EINVAL;
++	}
++
++	page_address = addr >> nand_page_shift(config);
++	if (config->protocol.program_plane_select) {
++		column |= nand_plane_column_bit(config, nand_block_for_page(config, page_address));
++	}
++
++	ret = mspi_nand_write_enable(dev);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_access(dev, config->protocol.write_opcode,
++			      NAND_ACCESS_WRITE | NAND_ACCESS_ADDRESSED |
++			      (config->protocol.prog_load_addr_len == 4 ? NAND_ACCESS_32BIT_ADDR :
++			       config->protocol.prog_load_addr_len == 3 ? NAND_ACCESS_24BIT_ADDR :
++			       config->protocol.prog_load_addr_len == 1 ? NAND_ACCESS_8BIT_ADDR :
++			       NAND_ACCESS_16BIT_ADDR),
++			      column, bad_block_marker,
++			      config->bad_block_marker_len, 0);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_access(dev, SPI_NAND_CMD_PROGRAM_EXECUTE,
++			      NAND_ACCESS_WRITE | NAND_ACCESS_ADDRESSED |
++			      (config->protocol.row_addr_len == 4 ? NAND_ACCESS_32BIT_ADDR :
++			       config->protocol.row_addr_len == 2 ? NAND_ACCESS_16BIT_ADDR :
++			       config->protocol.row_addr_len == 1 ? NAND_ACCESS_8BIT_ADDR :
++			       NAND_ACCESS_24BIT_ADDR),
++			      page_address, NULL, 0, 0);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_wait_until_ready(dev, "write", config->timing.page_program_us, 100, &status);
++	if (ret != 0) {
++		return ret;
++	}
++	if (status & SPI_NAND_FEATURE_STATUS_PROGRAM_FAIL) {
++		return -EIO;
++	}
++
++	/* Confirm the marker bytes actually landed. */
++	ret = api_is_bad_block(dev, addr, &block_status);
++	if (ret != 0) {
++		return ret;
++	}
++
++	return (block_status == FLASH_BLOCK_BAD) ? 0 : -EIO;
++}
++
++/* Enable or disable the on-die ECC engine and verify the bit took effect. */
++static int mspi_nand_ecc_set(const struct device *dev, bool enable)
++{
++	struct flash_mspi_nand_data *data = dev->data;
++	uint8_t cfg;
++	int ret;
++
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &cfg);
++	if (ret != 0) {
++		return ret;
++	}
++
++	if (enable) {
++		cfg |= (uint8_t)SPI_NAND_FEATURE_CONFIG_ECC_EN;
++	} else {
++		cfg &= (uint8_t)~SPI_NAND_FEATURE_CONFIG_ECC_EN;
++	}
++
++	ret = mspi_nand_set_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, cfg);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &cfg);
++	if (ret != 0) {
++		return ret;
++	}
++
++	if (((cfg & SPI_NAND_FEATURE_CONFIG_ECC_EN) != 0U) != enable) {
++		LOG_ERR("ECC enable bit did not change (config=0x%02X)", cfg);
++		return -EIO;
++	}
++
++	data->ecc_disabled = !enable;
++
++	return 0;
++}
++
++static int api_ex_op(const struct device *dev, uint16_t code, const uintptr_t in, void *out)
++{
++	int ret;
++
++	ret = acquire_device(dev);
++	if (ret < 0) {
++		return ret;
++	}
++
++	switch (code) {
++	case FLASH_EX_OP_RESET:
++		ret = mspi_nand_reset(dev);
++		break;
++	case FLASH_EX_OP_IS_BAD_BLOCK:
++		ret = api_is_bad_block(dev, *(const off_t *)in, (enum flash_block_status *)out);
++		break;
++	case FLASH_EX_OP_MARK_BAD_BLOCK:
++		ret = api_mark_bad_block(dev, *(const off_t *)in);
++		break;
++	case FLASH_EX_OP_ECC_SET:
++		ret = mspi_nand_ecc_set(dev, in != 0U);
++		break;
++	case FLASH_EX_OP_ECC_GET_STATUS:
++		if (out == NULL) {
++			ret = -EINVAL;
++		} else {
++			*(uint8_t *)out = ((struct flash_mspi_nand_data *)dev->data)->last_ecc_status;
++			ret = 0;
++		}
++		break;
++	default:
++		ret = -ENOTSUP;
++		break;
++	}
++
++	release_device(dev);
++	return ret;
++}
++#endif
++
++static const struct flash_parameters *api_get_parameters(const struct device *dev)
++{
++	return ((const struct flash_mspi_nand_config *)dev->config)->parameters;
++}
++
++static int api_get_size(const struct device *dev, uint64_t *size)
++{
++	*size = ((const struct flash_mspi_nand_config *)dev->config)->geometry.flash_size;
++	return 0;
++}
++
++#if defined(CONFIG_FLASH_JESD216_API)
++static int api_read_jedec_id(const struct device *dev, uint8_t *id)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint8_t buf[SPI_NAND_MAX_ID_LEN] = {0};
++	int ret;
++
++	ret = acquire_device(dev);
++	if (ret < 0) {
++		return ret;
++	}
++	ret = mspi_nand_cmd_read_dummy(dev, SPI_NAND_CMD_READ_ID, buf,
++				       SPI_NAND_JEDEC_ID_LEN,
++				       config->identity.read_id_dummy_cycles);
++	release_device(dev);
++
++	if (ret == 0) {
++		memcpy(id, buf, SPI_NAND_JEDEC_ID_LEN);
++	}
++
++	return ret;
++}
++#endif
++
++static int onfi_parameters_load(const struct device *dev)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	struct flash_mspi_nand_data *data = dev->data;
++	struct spi_nand_onfi_parameter_page onfi;
++	uint16_t computed_crc = 0;
++	uint64_t total_size;
++	uint64_t block_size;
++	uint32_t page_size;
++	uint8_t cfg;
++	uint8_t orig_cfg;
++	bool valid_onfi = false;
++	bool saved_ecc_disabled = data->ecc_disabled;
++	int ret;
++	int restore_ret;
++
++	LOG_DBG("Reading ONFI parameter page from %s", dev->name);
++
++	/* Save the original configuration; it is restored on every exit path below. */
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &orig_cfg);
++	if (ret != 0) {
++		LOG_ERR("Failed to read NAND config: %d", ret);
++		return ret;
++	}
++
++	/*
++	 * TODO: Confirm that disabling ECC during OTP/ONFI parameter-page reads is
++	 * required for all supported NAND devices.
++	 */
++	cfg = (orig_cfg | SPI_NAND_FEATURE_CONFIG_OTP_EN) & ~SPI_NAND_FEATURE_CONFIG_ECC_EN;
++
++	ret = mspi_nand_set_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, cfg);
++	if (ret != 0) {
++		LOG_ERR("Failed to enable OTP mode: %d", ret);
++		goto out;
++	}
++
++	/* Verify OTP enabled and ECC disabled. */
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &cfg);
++	if (ret != 0) {
++		LOG_ERR("Failed to read back NAND config: %d", ret);
++		goto out;
++	}
++
++	if (!(cfg & SPI_NAND_FEATURE_CONFIG_OTP_EN) ||
++	    (cfg & SPI_NAND_FEATURE_CONFIG_ECC_EN)) {
++		LOG_ERR("OTP/ECC configuration verification failed (config=0x%02X)", cfg);
++		ret = -EIO;
++		goto out;
++	}
++
++	/* ECC is really off now: mark it so the page read skips ECC-status interpretation. */
++	data->ecc_disabled = true;
++
++	/* Load ONFI parameter page from OTP page 1. */
++	ret = mspi_nand_page_read_to_cache(dev, 1);
++	if (ret != 0) {
++		LOG_ERR("ONFI page read failed: %d", ret);
++		goto out;
++	}
++	LOG_DBG("Fetched ONFI page at page 1, reading param bytes");
++
++	page_size = config->parameters->write_block_size;
++
++	/* Search complete ONFI parameter-page copies for one with a valid CRC. */
++	for (uint32_t off = 0; (off + sizeof(onfi)) <= page_size; off += sizeof(onfi)) {
++		ret = mspi_nand_read_from_cache(dev, 0, off, &onfi, sizeof(onfi));
++		if (ret != 0) {
++			LOG_ERR("ONFI read failed at offset %u: %d", off, ret);
++			goto out;
++		}
++
++		computed_crc = crc16(CRC16_POLY, 0x4F4E, (void *)&onfi,
++				     sizeof(onfi) - sizeof(uint16_t));
++		if (computed_crc == onfi.integrity_crc) {
++			valid_onfi = true;
++			break;
++		}
++	}
++
++	if (!valid_onfi) {
++		LOG_ERR("ONFI parameter-page CRC validation failed (computed=0x%04X, stored=0x%04X)",
++			computed_crc, onfi.integrity_crc);
++		ret = -EBADMSG;
++		goto out;
++	}
++
++	/* Validate ONFI geometry against DTS. */
++	block_size = (uint64_t)onfi.data_bytes_per_page * onfi.pages_per_block;
++	total_size = block_size * onfi.blocks_per_lun * onfi.num_lun;
++
++	if (onfi.data_bytes_per_page != config->parameters->write_block_size ||
++	    block_size != config->geometry.block_size ||
++	    total_size != config->geometry.flash_size) {
++		LOG_ERR("ONFI geometry does not match DTS");
++		LOG_ERR("Page: ONFI=%u DTS=%u", onfi.data_bytes_per_page,
++			config->parameters->write_block_size);
++		LOG_ERR("Block: ONFI=%llu DTS=%u", (unsigned long long)block_size,
++			config->geometry.block_size);
++		LOG_ERR("Size: ONFI=%llu DTS=%u", (unsigned long long)total_size,
++			config->geometry.flash_size);
++		ret = -EINVAL;
++		goto out;
++	}
++
++	LOG_DBG("ONFI geometry validated: page=%u block=%llu size=%llu",
++		onfi.data_bytes_per_page, (unsigned long long)block_size,
++		(unsigned long long)total_size);
++	ret = 0;
++
++out:
++	/* Restore the original OTP/ECC configuration and the matching driver state. */
++	data->ecc_disabled = saved_ecc_disabled;
++	restore_ret = mspi_nand_set_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, orig_cfg);
++	if (restore_ret != 0) {
++		LOG_ERR("Failed to restore NAND config: %d", restore_ret);
++		if (ret == 0) {
++			ret = restore_ret;
++		}
++	}
++
++	return ret;
++}
++
++static __maybe_unused void mspi_nand_dump_features(const struct device *dev, const char *when)
++{
++	static const struct {
++		uint8_t reg;
++		const char *name;
++	} regs[] = {
++		{SPI_NAND_FEATURE_ADDR_BLOCK_PROT, "BLOCK_PROT"},
++		{SPI_NAND_FEATURE_ADDR_CONFIG, "CONFIG"},
++		{SPI_NAND_FEATURE_ADDR_STATUS, "STATUS"},
++	};
++	uint8_t val;
++	int ret;
++
++	for (size_t i = 0; i < ARRAY_SIZE(regs); i++) {
++		ret = mspi_nand_get_feature(dev, regs[i].reg, &val);
++		if (ret != 0) {
++			LOG_WRN("%s: %s feature 0x%02X read failed: %d", when, regs[i].name,
++				regs[i].reg, ret);
++			continue;
++		}
++		LOG_DBG("%s: %s feature 0x%02X = 0x%02X", when, regs[i].name, regs[i].reg, val);
++	}
++}
++
++static int mspi_nand_configure_block_protection(const struct device *dev)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	const uint8_t mask = config->block_prot_mask;
++	uint8_t prot;
++	int ret;
++
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_BLOCK_PROT, &prot);
++	if (ret != 0) {
++		LOG_ERR("Block protection read failed for %s: %d", dev->name, ret);
++		return ret;
++	}
++
++	if (!config->disable_block_protection) {
++		if ((prot & mask) != SPI_NAND_FEATURE_BLOCK_PROT_DISABLE_ALL) {
++			LOG_WRN("Block protection active on %s (0xA0=0x%02X); program/erase of "
++				"protected blocks will fail", dev->name, prot);
++		}
++		return 0;
++	}
++
++	if ((prot & mask) != SPI_NAND_FEATURE_BLOCK_PROT_DISABLE_ALL) {
++		ret = mspi_nand_set_feature(dev, SPI_NAND_FEATURE_ADDR_BLOCK_PROT,
++					    (uint8_t)(prot & ~mask));
++		if (ret != 0) {
++			LOG_ERR("Block protection disable failed for %s: %d", dev->name, ret);
++			return ret;
++		}
++
++		ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_BLOCK_PROT, &prot);
++		if (ret != 0) {
++			LOG_ERR("Block protection verify read failed for %s: %d", dev->name, ret);
++			return ret;
++		}
++	}
++
++	if ((prot & mask) != SPI_NAND_FEATURE_BLOCK_PROT_DISABLE_ALL) {
++		LOG_ERR("Block protection did not clear on %s (reg=0x%02X, mask=0x%02X).", dev->name, prot, mask);
++		return -EIO;
++	}
++
++	LOG_DBG("Block protection disabled for %s", dev->name);
++	return 0;
++}
++
++static bool mspi_nand_io_mode_is_quad(enum mspi_io_mode mode)
++{
++	return (mode == MSPI_IO_MODE_QUAD) || (mode == MSPI_IO_MODE_QUAD_1_1_4) ||
++	       (mode == MSPI_IO_MODE_QUAD_1_4_4);
++}
++
++static int mspi_nand_enable_quad(const struct device *dev)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint8_t cfg;
++	int ret;
++
++	if (!mspi_nand_io_mode_is_quad(config->mspi_cfg.io_mode)) {
++		return 0;
++	}
++
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &cfg);
++	if (ret != 0) {
++		return ret;
++	}
++	if (cfg & SPI_NAND_FEATURE_CONFIG_QE) {
++		return 0;
++	}
++
++	ret = mspi_nand_set_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG,
++				    cfg | SPI_NAND_FEATURE_CONFIG_QE);
++	if (ret != 0) {
++		return ret;
++	}
++
++	ret = mspi_nand_get_feature(dev, SPI_NAND_FEATURE_ADDR_CONFIG, &cfg);
++	if ((ret == 0) && !(cfg & SPI_NAND_FEATURE_CONFIG_QE)) {
++		LOG_ERR("Quad enable bit did not stick on %s (cfg=0x%02X)", dev->name, cfg);
++		return -EIO;
++	}
++	return ret;
++}
++
++static int flash_chip_configure(const struct device *dev)
++{
++	const struct flash_mspi_nand_config *config = dev->config;
++	uint8_t jedec_id[SPI_NAND_MAX_ID_LEN];
++	int ret;
++
++	LOG_DBG("Configuring MSPI NAND chip %s", dev->name);
++	if (!device_is_ready(config->bus)) {
++		LOG_ERR("MSPI bus %s is not ready for NAND %s", config->bus->name, dev->name);
++		return -ENODEV;
++	}
++
++	ret = acquire_device(dev);
++	if (ret < 0) {
++		return ret;
++	}
++
++	LOG_DBG("Sending NAND reset command to %s", dev->name);
++	ret = mspi_nand_reset(dev);
++	if (ret != 0) {
++		LOG_ERR("NAND reset failed for %s: %d", dev->name, ret);
++		release_device(dev);
++		return ret;
++	}
++	LOG_DBG("NAND reset complete for %s", dev->name);
++
++	if (config->identity.jedec_id_len > 0U) {
++		LOG_DBG("Reading JEDEC ID from NAND %s (len=%u)", dev->name,
++			config->identity.jedec_id_len);
++		ret = mspi_nand_cmd_read_dummy(dev, SPI_NAND_CMD_READ_ID, jedec_id,
++					       config->identity.jedec_id_len,
++					       config->identity.read_id_dummy_cycles);
++		if (ret == 0) {
++			LOG_HEXDUMP_DBG(jedec_id, config->identity.jedec_id_len, "JEDEC ID");
++		} else {
++			LOG_ERR("READ_ID failed for %s: %d", dev->name, ret);
++		}
++	}
++	if ((ret == 0) && config->identity.jedec_id_specified &&
++	    memcmp(jedec_id, config->identity.jedec_id, config->identity.jedec_id_len) != 0) {
++		LOG_HEXDUMP_ERR(config->identity.jedec_id, config->identity.jedec_id_len,
++				"Expected JEDEC ID");
++		LOG_HEXDUMP_ERR(jedec_id, config->identity.jedec_id_len, "Queried JEDEC ID");
++		ret = -EINVAL;
++	}
++	if (ret == 0) {
++		ret = mspi_nand_enable_quad(dev);
++		if (ret != 0) {
++			LOG_ERR("Failed to enable quad mode on %s: %d", dev->name, ret);
++		}
++	}
++
++	if (ret == 0) {
++		LOG_DBG("Loading ONFI parameter page for %s", dev->name);
++		ret = onfi_parameters_load(dev);
++		if (ret == 0) {
++			LOG_DBG("ONFI parameter page loaded successfully for %s", dev->name);
++		} else {
++			LOG_ERR("ONFI parameter page load failed for %s: %d", dev->name, ret);
++		}
++	}
++
++	if (ret == 0) {
++		ret = mspi_nand_configure_block_protection(dev);
++	}
++
++	if ((ret == 0) && config->continuous_read) {
++		ret = mspi_nand_set_buf(dev, false);
++		if (ret != 0) {
++			LOG_ERR("Continuous read is not supported on %s: %d", dev->name, ret);
++		} else {
++			ret = mspi_nand_set_buf(dev, true);
++		}
++	}
++
++	release_device(dev);
++	LOG_DBG("NAND chip configure done for %s, rc=%d", dev->name, ret);
++	return ret;
++}
++
++static int pm_action_cb(const struct device *dev, enum pm_device_action action)
++{
++	LOG_DBG("PM action %d for MSPI NAND device %s", action, dev->name);
++	switch (action) {
++	case PM_DEVICE_ACTION_SUSPEND:
++	case PM_DEVICE_ACTION_RESUME:
++		/* TODO: Restore NAND configuration on resume and validate PM behavior. */
++		return 0;
++	case PM_DEVICE_ACTION_TURN_ON:
++		return flash_chip_configure(dev);
++	case PM_DEVICE_ACTION_TURN_OFF:
++		return 0;
++	default:
++		return -ENOSYS;
++	}
++}
++
++static int drv_init(const struct device *dev)
++{
++	struct flash_mspi_nand_data *data = dev->data;
++	const struct flash_mspi_nand_config *config = dev->config;
++
++	k_sem_init(&data->sem, 1, K_SEM_MAX_LIMIT);
++	data->last_io_mode = config->mspi_cfg.io_mode;
++	LOG_DBG("Initializing MSPI NAND device %s", dev->name);
++	return pm_device_driver_init(dev, pm_action_cb);
++}
++
++static DEVICE_API(flash, drv_api) = {
++	.read = api_read,
++	.write = api_write,
++	.erase = api_erase,
++	.get_parameters = api_get_parameters,
++	.get_size = api_get_size,
++#if defined(CONFIG_FLASH_PAGE_LAYOUT)
++	.page_layout = api_page_layout,
++#endif
++#if defined(CONFIG_FLASH_JESD216_API)
++	.read_jedec_id = api_read_jedec_id,
++#endif
++#if defined(CONFIG_FLASH_EX_OP_ENABLED)
++	.ex_op = api_ex_op,
++#endif
++};
++
++#if defined(CONFIG_FLASH_PAGE_LAYOUT)
++#define DEFINE_PAGE_LAYOUT(inst) \
++	.layout = { \
++		.pages_count = DT_INST_PROP(inst, size_bytes) / DT_INST_PROP_OR(inst, erase_block_size, 131072), \
++		.pages_size = DT_INST_PROP_OR(inst, erase_block_size, 131072), \
++	},
++#else
++#define DEFINE_PAGE_LAYOUT(inst)
++#endif
++
++#define FLASH_MSPI_NAND_ADDR_PROP_TO_MASK(node_id, prop) \
++	(DT_PROP(node_id, prop) == 4 ? NAND_ACCESS_32BIT_ADDR : \
++	 DT_PROP(node_id, prop) == 3 ? NAND_ACCESS_24BIT_ADDR : \
++	 DT_PROP(node_id, prop) == 1 ? NAND_ACCESS_8BIT_ADDR : NAND_ACCESS_16BIT_ADDR)
++
++/* MSPI bus must be initialized before this device. */
++#if (CONFIG_MSPI_INIT_PRIORITY < CONFIG_FLASH_INIT_PRIORITY)
++#define FLASH_MSPI_NAND_INIT_PRIORITY CONFIG_FLASH_INIT_PRIORITY
++#else
++#define FLASH_MSPI_NAND_INIT_PRIORITY UTIL_INC(CONFIG_MSPI_INIT_PRIORITY)
++#endif
++
++#define NAND_ECC_ARRAY(inst, name, prop) \
++	COND_CODE_0(DT_INST_PROP_LEN(inst, prop), \
++		(static const uint32_t flash_mspi_nand_##inst##_##name[] = {0};), \
++		(static const uint32_t flash_mspi_nand_##inst##_##name[] = \
++			DT_INST_PROP(inst, prop);))
++
++#define FLASH_MSPI_NAND_INST(inst) \
++	BUILD_ASSERT(IS_POWER_OF_TWO(DT_INST_PROP_OR(inst, write_block_size, 2048)), \
++		"write-block-size must be a power of 2"); \
++	BUILD_ASSERT(DT_INST_PROP_OR(inst, write_block_size, 2048) >= \
++		sizeof(struct spi_nand_onfi_parameter_page), \
++		"write-block-size must hold a full ONFI parameter page record"); \
++	BUILD_ASSERT(IS_POWER_OF_TWO(DT_INST_PROP_OR(inst, erase_block_size, 131072)), \
++		"erase-block-size must be a power of 2"); \
++	BUILD_ASSERT(DT_INST_PROP_OR(inst, erase_block_size, 131072) % \
++		DT_INST_PROP_OR(inst, write_block_size, 2048) == 0, \
++		"erase-block-size must be a multiple of write-block-size"); \
++	BUILD_ASSERT(DT_INST_PROP(inst, size_bytes) % DT_INST_PROP_OR(inst, erase_block_size, 131072) == 0, \
++		"size-bytes must be a multiple of erase-block-size"); \
++	static const struct flash_parameters flash_mspi_nand_##inst##_parameters = { \
++		.write_block_size = DT_INST_PROP_OR(inst, write_block_size, 2048), \
++		.erase_value = 0xff, \
++	}; \
++	COND_CODE_1(DT_INST_NODE_HAS_PROP(inst, jedec_id), \
++		(static const uint8_t flash_mspi_nand_##inst##_jedec_id[] = DT_INST_PROP(inst, jedec_id);), \
++		(static const uint8_t flash_mspi_nand_##inst##_jedec_id[] = { 0 };)) \
++	BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(inst, jedec_id) || \
++		ARRAY_SIZE(flash_mspi_nand_##inst##_jedec_id) <= SPI_NAND_MAX_ID_LEN); \
++	BUILD_ASSERT(!DT_INST_PROP_OR(inst, continuous_read, 0) || \
++		!DT_INST_PROP(inst, read_plane_select), \
++		"continuous-read cannot be used with read-plane-select"); \
++	BUILD_ASSERT(DT_INST_PROP(inst, ecc_status_mask) != 0, \
++		"ecc-status-mask must be non-zero"); \
++	NAND_ECC_ARRAY(inst, ecc_corrected, ecc_corrected_values) \
++	NAND_ECC_ARRAY(inst, ecc_uncorrectable, ecc_uncorrectable_values) \
++	NAND_ECC_ARRAY(inst, ecc_refresh, ecc_refresh_values) \
++	static const struct flash_mspi_nand_config flash_mspi_nand_##inst##_config = { \
++		.bus = DEVICE_DT_GET(DT_INST_BUS(inst)), \
++		.parameters = &flash_mspi_nand_##inst##_parameters, \
++		.dev_id = MSPI_DEVICE_ID_DT_INST(inst), \
++		.mspi_cfg = MSPI_DEVICE_CONFIG_DT_INST(inst), \
++		.geometry = { \
++			.flash_size = DT_INST_PROP(inst, size_bytes), \
++			.block_size = DT_INST_PROP_OR(inst, erase_block_size, 131072), \
++			.planes_per_lun = DT_INST_PROP(inst, planes_per_lun), \
++		}, \
++		.timing = { \
++			.page_read_us = DT_INST_PROP_OR(inst, page_read_duration_max, 50880), \
++			.page_program_us = DT_INST_PROP_OR(inst, page_program_duration_max, 10000), \
++			.block_erase_us = DT_INST_PROP_OR(inst, block_erase_duration_max, 16960), \
++			.reset_us = DT_INST_PROP_OR(inst, reset_duration_max, 3392), \
++			.reset_recovery_us = DT_INST_PROP_OR(inst, reset_recovery_us, 0), \
++		}, \
++		.protocol = { \
++			.read_opcode = DT_INST_PROP(inst, read_command), \
++			.write_opcode = DT_INST_PROP(inst, write_command), \
++			.read_addr_len = DT_INST_PROP(inst, read_address_length), \
++			.prog_load_addr_len = DT_INST_PROP(inst, program_load_address_length), \
++			.row_addr_len = DT_INST_PROP(inst, row_address_length), \
++			.read_dummy_cycles = DT_INST_PROP_OR(inst, read_dummy_cycles, 0), \
++			.continuous_dummy_cycles = DT_INST_PROP_OR(inst, continuous_read_dummy_cycles, 0), \
++			.read_plane_select = DT_INST_PROP(inst, read_plane_select), \
++			.program_plane_select = DT_INST_PROP(inst, program_plane_select), \
++		}, \
++		.identity = { \
++			.jedec_id = flash_mspi_nand_##inst##_jedec_id, \
++			.jedec_id_len = DT_INST_NODE_HAS_PROP(inst, jedec_id) ? \
++				ARRAY_SIZE(flash_mspi_nand_##inst##_jedec_id) : SPI_NAND_JEDEC_ID_LEN, \
++			.jedec_id_specified = DT_INST_NODE_HAS_PROP(inst, jedec_id), \
++			.read_id_dummy_cycles = DT_INST_PROP(inst, read_id_dummy_cycles), \
++		}, \
++		.ecc = { \
++			.corrected = flash_mspi_nand_##inst##_ecc_corrected, \
++			.uncorrectable = flash_mspi_nand_##inst##_ecc_uncorrectable, \
++			.refresh = flash_mspi_nand_##inst##_ecc_refresh, \
++			.corrected_len = DT_INST_PROP_LEN(inst, ecc_corrected_values), \
++			.uncorrectable_len = DT_INST_PROP_LEN(inst, ecc_uncorrectable_values), \
++			.refresh_len = DT_INST_PROP_LEN(inst, ecc_refresh_values), \
++			.status_mask = DT_INST_PROP(inst, ecc_status_mask), \
++		}, \
++		.disable_block_protection = DT_INST_PROP(inst, disable_block_protection), \
++		.bad_block_marker_len = DT_INST_PROP(inst, bad_block_marker_length), \
++		.block_prot_mask = DT_INST_PROP(inst, block_protection_mask), \
++		.continuous_read = DT_INST_PROP_OR(inst, continuous_read, 0), \
++		DEFINE_PAGE_LAYOUT(inst) \
++	}; \
++	static struct flash_mspi_nand_data flash_mspi_nand_##inst##_data; \
++	PM_DEVICE_DT_INST_DEFINE(inst, pm_action_cb); \
++	DEVICE_DT_INST_DEFINE(inst, drv_init, PM_DEVICE_DT_INST_GET(inst), \
++			      &flash_mspi_nand_##inst##_data, &flash_mspi_nand_##inst##_config, \
++			      POST_KERNEL, FLASH_MSPI_NAND_INIT_PRIORITY, &drv_api);
++
++DT_INST_FOREACH_STATUS_OKAY(FLASH_MSPI_NAND_INST)
+\ No newline at end of file
+diff --git a/dts/bindings/mtd/jedec,mspi-nand.yaml b/dts/bindings/mtd/jedec,mspi-nand.yaml
+new file mode 100644
+index 00000000000..a0b430f316b
+--- /dev/null
++++ b/dts/bindings/mtd/jedec,mspi-nand.yaml
+@@ -0,0 +1,188 @@
++# Copyright (c) 2026 Synaptics Incorporated
++# SPDX-License-Identifier: Apache-2.0
++
++description: Generic SPI NAND flash on MSPI bus
++
++compatible: "jedec,mspi-nand"
++
++include: [mspi-device.yaml]
++
++properties:
++  jedec-id:
++    type: uint8-array
++    description: JEDEC ID
++
++  size-bytes:
++    type: int
++    required: true
++    description: Flash capacity in bytes
++
++  erase-block-size:
++    type: int
++    description: Block erase size in bytes
++
++  write-block-size:
++    type: int
++    description: Page size in bytes, excluding spare area
++
++  disable-block-protection:
++    type: boolean
++    description: |
++      Clear the block protection bits.
++
++  ecc-status-mask:
++    type: int
++    default: 0x30
++    description: |
++      Mask of the ECC status field in the status feature register (0xC0).
++      The masked value is shifted down so its lowest set bit is bit 0
++      before being compared against the ecc-*-values lists below.
++
++  ecc-corrected-values:
++    type: array
++    default: [1, 3]
++    description: |
++      Decoded ECC status values meaning bit errors were detected and
++      corrected.
++
++  ecc-uncorrectable-values:
++    type: array
++    default: [2]
++    description: |
++      Decoded ECC status values meaning bit errors were detected and could
++      not be corrected.
++
++  ecc-refresh-values:
++    type: array
++    default: [3]
++    description: |
++      Decoded ECC status values meaning errors were corrected but the
++      data should be refreshed (rewritten) soon.
++
++  bad-block-marker-length:
++    type: int
++    default: 1
++    description: |
++      Number of bytes checked, starting at the first spare area byte.
++
++  block-protection-mask:
++    type: int
++    default: 0xFF
++    description: |
++      Mask of the block-protect bits (BP0..BPn) in feature register 0xA0.
++      Only these bits are modified and verified when disabling block
++      protection. INV, CMP and BRWD are excluded. Default 0xFF treats the
++      whole register as protect bits.
++
++  block-erase-duration-max:
++    type: int
++    description: Maximum block erase duration in microseconds
++
++  page-program-duration-max:
++    type: int
++    description: Maximum page program duration in microseconds
++
++  page-read-duration-max:
++    type: int
++    description: Maximum page read-to-cache duration in microseconds
++
++  reset-duration-max:
++    type: int
++    default: 5000
++    description: Maximum reset duration in microseconds
++
++  reset-recovery-us:
++    type: int
++    default: 0
++    description: |
++      Minimum delay after issuing RESET before the device is accessed
++      again, in microseconds.
++
++  read-command:
++    type: int
++    default: 0x03
++    description: Cache read opcode used by the MSPI NAND driver
++
++  write-command:
++    type: int
++    default: 0x02
++    description: Program load opcode used by the MSPI NAND driver
++
++  read-dummy-cycles:
++    type: int
++    description: |
++      Number of dummy clock cycles after the column address on cache-read
++      commands, before data is returned.
++
++  read-id-dummy-cycles:
++    type: int
++    default: 8
++    description: |
++      Number of dummy clock cycles after the address byte on READ_ID
++      (0x9F), before the ID bytes are returned.
++
++  read-address-length:
++    type: int
++    default: 2
++    enum:
++      - 1
++      - 2
++      - 3
++      - 4
++    description: Address byte count for cache reads
++
++  program-load-address-length:
++    type: int
++    default: 2
++    enum:
++      - 1
++      - 2
++      - 3
++      - 4
++    description: Address byte count for program-load transfers
++
++  row-address-length:
++    type: int
++    default: 3
++    enum:
++      - 1
++      - 2
++      - 3
++      - 4
++    description: Address byte count for page/block row-address commands
++
++  planes-per-lun:
++    type: int
++    default: 1
++    description: |
++      Number of planes per LUN. The plane of an erase block is
++      (block number % planes-per-lun). Only used when read-plane-select
++      or program-plane-select is set.
++
++  read-plane-select:
++    type: boolean
++    description: |
++      Set if the device requires the plane number in the column address
++      of cache read commands. The plane bit is placed directly above the
++      column address range (page plus spare area), at bit position
++      log2(write-block-size) + 1, e.g. bit 12 for 2 KiB pages.
++
++  program-plane-select:
++    type: boolean
++    description: |
++      Set if the device requires the plane number in the column address
++      of program load commands. See read-plane-select for the bit
++      placement.
++
++  continuous-read:
++    type: boolean
++    description: |
++      Keep the chip in continuous read mode (BUF=0) after init and use it for all flash reads.
++      Paths that need a column address (bad-block marker, ONFI at init,
++      ECC disable) switch to buffer mode (BUF=1) temporarily.
++
++  continuous-read-dummy-cycles:
++    type: int
++    default: 0
++    description: |
++      Dummy clock cycles of the read command in continuous mode BUF=0.
+-- 
+2.25.1
+

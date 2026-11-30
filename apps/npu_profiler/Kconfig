@@ -1,0 +1,61 @@
+#
+# Copyright (c) 2026, Zacchaeus / Synaptics
+#
+
+mainmenu "NPU Profiler"
+
+source "Kconfig.zephyr"
+
+config NPU_PROFILER_EMBED_MBV2
+	bool "Embed MobileNetV2 int8 model (3.6 MB)"
+	default n
+	help
+	  Compile the MobileNetV2 (1x224x224x3 int8) VMFB directly into the
+	  image so a storage device is not required. NOTE: this pushes the
+	  image past the 4 MB hpcore MCUboot flash slot — use only for debug
+	  (JTAG/OpenOCD) or with an enlarged slot. For flashed/host-boot
+	  images prefer loading the model from microSD.
+
+config NPU_PROFILER_EMBED_FACE
+	bool "Embed FACE_S2D int8 model (392 KB)"
+	default y
+	help
+	  Compile the FACE_S2D (1x320x320x1 int8) VMFB directly into the
+	  image so a storage device is not required. This is the default
+	  built-in model.
+
+config NPU_PROFILER_EMBED_ADD
+	bool "Embed ADD test model (12 KB)"
+	default y
+	help
+	  Compile the trivial ADD VMFB into the image as a fast sanity-check
+	  model.
+
+config NPU_PROFILER_MAX_RUNS
+	int "Maximum number of timed inference runs"
+	default 512
+	help
+	  Upper bound for the per-run latency ring buffer.
+
+config NPU_PROFILER_DEFAULT_RUNS
+	int "Default number of timed inference runs"
+	default 50
+	help
+	  Number of runs performed by 'prof go' unless overridden.
+
+config NPU_PROFILER_DEFAULT_WARMUP
+	int "Default number of warmup runs"
+	default 3
+	help
+	  Un-timed runs performed before the measurement loop.
+
+config TORQ_HEAP_SIZE
+	int "TORQ NPU host allocator heap size in bytes"
+	default 262144
+	help
+	  Size of the dedicated heap used by the TORQ IREE host allocator
+	  (APSRAM_TORQ_XRAM / APSRAM_TORQ_HEAP board regions).
+
+module = NPU_PROFILER
+module-str = npu_profiler
+source "subsys/logging/Kconfig.template.log_config"

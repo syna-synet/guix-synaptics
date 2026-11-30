@@ -1,0 +1,97 @@
+diff --git a/drivers/i3c/i3c_dw.c b/drivers/i3c/i3c_dw.c
+index 5b2c107b335..ef7973a0610 100644
+--- a/drivers/i3c/i3c_dw.c
++++ b/drivers/i3c/i3c_dw.c
+@@ -2414,7 +2414,7 @@ static int dw_i3c_init(const struct device *dev)
+ }
+ 
+ #if defined(CONFIG_PM_DEVICE)
+-static int dw_i3c_pm_ctrl(const struct device *dev, enum pm_device_action action)
++static int dw_i3c_pm_action(const struct device *dev, enum pm_device_action action)
+ {
+ 	const struct dw_i3c_config *config = dev->config;
+ 
+diff --git a/drivers/i3c/i3c_shell.c b/drivers/i3c/i3c_shell.c
+index 7c386a62ddb..9c373c69a83 100644
+--- a/drivers/i3c/i3c_shell.c
++++ b/drivers/i3c/i3c_shell.c
+@@ -1876,6 +1876,7 @@ static int cmd_i3c_i2c_scan(const struct shell *sh, size_t argc, char **argv)
+ 	struct i3c_driver_data *data;
+ 	enum i3c_addr_slot_status slot;
+ 	uint8_t cnt = 0, first = 0x04, last = 0x77;
++	uint8_t lvr = I3C_LVR_I2C_FM_PLUS_MODE << 4;
+ 
+ 	dev = shell_device_get_binding(argv[ARGV_DEV]);
+ 
+@@ -1884,6 +1885,17 @@ static int cmd_i3c_i2c_scan(const struct shell *sh, size_t argc, char **argv)
+ 		return -ENODEV;
+ 	}
+ 
++	if (argc > 2) {
++		if (strcmp(argv[2], "fm") == 0) {
++			lvr = I3C_LVR_I2C_FM_MODE << 4;
++		} else if (strcmp(argv[2], "fmp") == 0) {
++			lvr = I3C_LVR_I2C_FM_PLUS_MODE << 4;
++		} else {
++			shell_error(sh, "I3C: Invalid mode %s. Use 'fm' or 'fmp'.", argv[2]);
++			return -EINVAL;
++		}
++	}
++
+ 	data = (struct i3c_driver_data *)dev->data;
+ 
+ 	shell_print(sh, "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f");
+@@ -1903,7 +1915,7 @@ static int cmd_i3c_i2c_scan(const struct shell *sh, size_t argc, char **argv)
+ 				struct i3c_i2c_device_desc desc = {
+ 					.bus = dev,
+ 					.addr = i + j,
+-					.lvr = 0x00,
++					.lvr = lvr,
+ 				};
+ 
+ 				ret = i3c_attach_i2c_device(&desc);
+@@ -1914,7 +1926,7 @@ static int cmd_i3c_i2c_scan(const struct shell *sh, size_t argc, char **argv)
+ 
+ 				/* Send the address to read from */
+ 				msgs[0].buf = &dst;
+-				msgs[0].len = 0U;
++				msgs[0].len = 1U;
+ 				msgs[0].flags = I2C_MSG_WRITE | I2C_MSG_STOP;
+ 				if (i2c_transfer(dev, &msgs[0], 1, i + j) == 0) {
+ 					shell_fprintf_normal(sh, "%02x ", i + j);
+@@ -2444,8 +2456,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
+ 		      cmd_i3c_i2c_detach, 3, 0),
+ 	SHELL_CMD_ARG(i2c_scan, &dsub_i3c_device_name,
+ 		      SHELL_HELP("Scan I2C devices",
+-				 "<device>"),
+-		      cmd_i3c_i2c_scan, 2, 0),
++				 "<device> [fm|fmp]"),
++		      cmd_i3c_i2c_scan, 2, 1),
+ 	SHELL_CMD_ARG(ccc, &sub_i3c_ccc_cmds,
+ 		      SHELL_HELP("Send I3C CCC",
+ 				 "<sub cmd>"),
+diff --git a/dts/bindings/i3c/snps,designware-i3c.yaml b/dts/bindings/i3c/snps,designware-i3c.yaml
+index 728b1d80d99..48165059f82 100644
+--- a/dts/bindings/i3c/snps,designware-i3c.yaml
++++ b/dts/bindings/i3c/snps,designware-i3c.yaml
+@@ -7,7 +7,7 @@ description: >
+ 
+ compatible: "snps,designware-i3c"
+ 
+-include: [i3c-controller.yaml, pinctrl-device.yaml]
++include: [i3c-controller.yaml, pinctrl-device.yaml, reset-device.yaml]
+ 
+ properties:
+   clocks:
+diff --git a/samples/subsys/shell/shell_module/prj.conf b/samples/subsys/shell/shell_module/prj.conf
+index 453941fc211..41f405dcbdf 100644
+--- a/samples/subsys/shell/shell_module/prj.conf
++++ b/samples/subsys/shell/shell_module/prj.conf
+@@ -14,3 +14,7 @@ CONFIG_THREAD_RUNTIME_STATS=y
+ CONFIG_THREAD_RUNTIME_STATS_USE_TIMING_FUNCTIONS=y
+ CONFIG_STATS=y
+ CONFIG_STATS_SHELL=y
++CONFIG_I3C=y
++CONFIG_I3C_SHELL=y
++CONFIG_I2C=y
++CONFIG_I2C_SHELL=y
