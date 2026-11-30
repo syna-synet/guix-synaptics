@@ -1,9 +1,119 @@
-# CURRENT_STATE — zephyr integration branch (SR257 firmware in guix-synaptics)
-_Read top to bottom on resume. This worktree (branch `zephyr`) holds
-everything Synaptics-specific moved out of the guix-zephyr fork.
-Companion notes: ~/.synaptics/guix/guix-zephyr/CURRENT_STATE.md (the fork
-reduction) and ~/.synaptics/guix/guix-synaptics/CURRENT_STATE.md (Session 6:
-torq-compiler gexp fixes + running build — same repo, master branch).
+# CURRENT_STATE — guix-synaptics master (TORQ from source + zephyr integration)
+_Read top to bottom on resume. As of Session 7, master = my torq work +
+the zephyr branch merged in (tasks 8/9) + non-libre content moved out
+(task 7). Both merges and the push are DONE (see below).
+
+## Session 7 (2026-11-29 ~21:30-23:00) — torq-foss VERIFIED; tasks 7/8/9 done; both repos pushed
+
+### torq-foss full build: SUCCESS + verified (Session 6 checklist complete)
+- Build (drv r85c54aj…, started 15:55) LANDED ~20:47: out
+  frllw00dvanab1f4ihnb9qqay3iivcww, release
+  gq6kip2q1xg44ma45gwg84zpscj4hvlr. ALL phases succeeded, incl.
+  `phase 'validate-runpath' succeeded after 0.5 seconds` (task 3 —
+  first real run of the enabled phase).
+- scripts/verify-torq-build.sh (committed this session; self-tested
+  16/16 on the old-good outputs): **15 PASS / 2 FAIL** on the new
+  outputs. The 2 FAILs are binary SIZE deltas only (file lists,
+  symlinks, and all 260 text-file hashes identical in both layouts):
+  libIREECompiler.so ×2 (+8192 B) + ~7 release tools (±32 B) — root
+  cause verified by binary string grep: embedded __FILE__/DWARF paths
+  say drv-0/source/… (this build) vs drv-0/src/… (the old x9i7536q
+  build, pre task-4 rename). No content difference.
+- E2E smoke PASS both layouts (scripts/e2e-smoke.py, committed):
+  imports + compile_str → 12745 B vmfb → local-task run → correct
+  2x3xf32. 50/50 + 33/33 ELFs RW (execstack clear holds), 0 cmodel
+  artifacts, tools run from out/bin + release + firmware symlink.
+- E2E recipe gotchas (settled this session): this fork's
+  compile_str takes NO 'input' kwarg; multi-dim dense needs nested
+  lists (dense<[[...],[...]]>); the harness python (fg57qxli…) has
+  the profile's site-packages baked into its default path (numpy
+  2.3.1) → e2e-smoke.py takes explicit extra roots (numpy y4c77aar
+  cp311 1.26.4, ml_dtypes 33vbg25b) and inserts them at sys.path[0];
+  bash does NOT glob in variable assignments (use explicit store
+  paths); 'file' is not in the sandbox PATH (verify script pins
+  store readelf).
+
+### Task 8 (zephyr branch merge): DONE + pushed
+- Merged zephyr (074dc0c batch) at 20:11 (fb5eb6e + 4dc0799
+  .guix-channel fix), then again after the zephyr agent's ws-bundle
+  fixes (e4ac204/3e05e24/2cb530a + 51ae71b/718e079; 3285d0e).
+  .guix-channel conflict resolved for master: canonical URL
+  (file:///home/zacchae/.synaptics/guix/guix-synaptics) + the
+  guix-zephyr channel DEPENDENCY kept (the merged
+  synaptics/packages/{zephyr,sr257,torq-sr2xx}.scm import
+  (zephyr packages zephyr); the zephyr worktree keeps its own
+  worktree-pointing .guix-channel on the zephyr branch).
+- Non-libre audit of the incoming 79 files: SDK sources are
+  Apache-2.0/BSD-3/MIT (srsdk-iot-sr22x 1957+1829+287 SPDX hits;
+  zephyr_srsdk_sr2xx Apache/MIT), torq sources Apache-2.0, the
+  0030/0031 RTOS patches are Synaptics staff patches to their own
+  Apache-2.0 trees (packages declare asl2.0), app/tools are the
+  user's own. Nothing moved to nonguix.
+- Post-merge verification: tm.sh describe OK (channel set now pulls
+  guix-zephyr 9a4e9bd as a dependency); build -n torq-compiler →
+  SAME drv (r85c54aj) → resolves to the built outputs; build -n
+  synaptics-sr2xx-ws → a75llvqx… (the zephyr agent's requirement
+  met).
+- PUSHED: syna-synet/guix-synaptics master 4d5c172 (first push of the
+  previously-empty remote took ~1h: 97MB loose-object pack; GitHub
+  warned on the 83MB wheel — see task 7 removal).
+
+### Task 7 (keep guix-synaptics libre): DONE
+- MOVED to nonguix-synaptics (= synaptics-guix; pushed 155bee6..
+  43469b7): synaptics/packages/torq-proprietary.scm →
+  nonguix-synaptics/packages/torq-proprietary.scm (module
+  (nonguix-synaptics packages torq-proprietary); torq-proprietary
+  inherits THAT channel's LFS torq-compiler — its origin fetches real
+  LFS objects and already runs SIMULATOR=ON; my overlay +
+  CMODEL_SRC_DIR replace the prebuilt libtorq_cm.a with the
+  source-compiled one) + the aws-guard patch (→
+  nonguix-synaptics/patches/).
+- DELETED from guix-synaptics master (63e1621): the module + patch,
+  AND scripts/scratch/torq_{compiler,runtime}.whl (99MB official
+  release binaries kept only as verification references; verification
+  is done — store outputs x9i7536q/7b5ibpb0 + frllw00d/gq6kip2q are
+  the diff targets; files survive in git history).
+- Built + tested in nonguix-synaptics: torq-hw ✓ (h0q83b5g…, clean
+  tree, REV 2584, 0 AppleDouble, no .git); torq-hw-tests ✓
+  (ca3pkklx…: 94 test exes in bin/ incl. conv2d/matrixmul/torq_rt_cm
+  — conv2d+matrixmul exit 0, torq_rt_cm boots the cmodel harness;
+  libtorq_cm.a + libdesc_gen.a built from source).  trivial-build
+  gotcha settled: NO input PATH plumbing (tar+gzip must be
+  setenv'd; (gnu packages compression) needed for gzip).
+- torq-proprietary itself NOT yet built (inherits the nonguix LFS
+  torq-compiler — the git-fetch/lfs origin has never been exercised
+  in this environment; first build will also pull the LFS objects).
+  That is the next heavy job when the user wants it.
+
+### Task 9 (profiler agent merge): no-op, verified
+- The profiler's only guix-synaptics edits were 632a764/f81a181 —
+  ports of MY master commits (dea0690/d4dfed3/b316d71 copy-sources
+  fixes) to the pre-rewrite zephyr lineage. The zephyr agent rewrote
+  the branch on top of master and confirmed them byte-identical/
+  redundant (profiler breadcrumb 21:52). zephyr:synaptics/packages.scm
+  == master's (0-line diff) with both fixes present. Nothing to
+  merge; master tested + pushed (above).
+
+### Repo state now (master, pushed)
+- New from the zephyr merge: apps/npu_profiler/ (firmware app + host
+  tool), synaptics/packages/{zephyr,sr257,torq-sr2xx}.scm,
+  synaptics/patches/{synaptics,zephyr-3.1-linker,zephyr-4.4-python}/
+  (33 patches), channels-zephyr (their channel set; pins
+  guix-synaptics branch zephyr), scripts/tm-zephyr.sh, testdata/,
+  results/, tools/ (host boot/flash tooling + sr200-guix-dev.c),
+  .gitignore additions.  Channel set .guix-channels unchanged (2
+  channels; guix-zephyr now comes via the .guix-channel dependency).
+- scheme-paren-check is now the .scm at ~/.synaptics/guix/scheme-
+  paren-check.scm (user's note; the .py is the old one).
+- Open for the user: task 6 label (the pruning itself shipped in
+  42dbc58, session 6).  Board: the proven kit is live (profiler
+  agent's, keeper pid 10892 / ttyUSB3) — do not touch.
+
+### Push/state of the sibling repos
+- syna-synet/guix-synaptics master: 4d5c172 (pushed). zephyr +
+  sl26xx branches local-only (sl26xx is the SL agent's).
+- syna-synet/nonguix-synaptics master: 43469b7 (pushed).
+- guix-zephyr reduced master: pushed by the zephyr agent.
 
 ## Session 2026-11-29 20:40–21:30 — ✅ ALL CHECKS DONE. Firmware BUILT,
 npu-profiler.bin BYTE-IDENTICAL to the board-proven image
