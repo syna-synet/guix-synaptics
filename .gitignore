@@ -1,5 +1,3 @@
 __pycache__/
 *.new
 logs/
-out/
-tools/sr200-guix-dev

@@ -468,9 +468,14 @@ expects.")
   (package
     (name "zephyr-npu-profiler-sr257-rdk-cm85")
     (version "0.1")
-    (home-page "https://www.synaptics.com")
+    (home-page "https://github.com/syna-synet/profiler")
+    ;; The app source lives in the profiler repo (its committed tarball,
+    ;; regenerated from apps/npu_profiler/ by apps/make-tarball.sh).
+    ;; LOCAL PATH FOR NOW: the profiler repo is not public yet; once it
+    ;; goes live, swap this for the public origin (git-fetch or a
+    ;; published tarball URL) and drop the local-file.
     (source (local-file
-             (string-append %sources-dir "/npu-profiler-0.1.tar.xz")))
+             "/home/zacchae/.synaptics/zephyr/profiler/apps/npu-profiler-0.1.tar.xz"))
     (build-system zephyr-build-system)
     (arguments
      `(#:configure-flags '("-DBOARD=sr257_rdk@C/sr257/cm85")
