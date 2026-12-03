@@ -159,20 +159,20 @@ What's with the source-tree-build-system?  We shouldn't need a new
 build system.  Isn't everything cmake based?  If there isn't a clean
 solution like that, then abandon packaging it at all
 
-# Task 6 Pending
+# Task 6 Done
 
 Prune un-needed packages.  For torq, we should only include sources
 that would get pulled in with scripts/checkout_submodules.sh in the
 torq-compiler repo.
 
-# Task 7 Pending
+# Task 7 Done
 
 reiterating: guix-synaptics should stay completely libre.  For
 instance, synaptics/packages/torq-proprietary.scm is not free to the
 end user.  Integrate anything non-libre from guix-synaptics to
 synaptics-guix (i.e. nonguix-synaptics).
 
-# Task 8 Pending
+# Task 8 Done
 
 The guix-zephyr agent has finished running final tests for their work.
 They moved a bunch of functionality that is unlikely to be merged into
@@ -186,7 +186,13 @@ The zephyr agent had this to say:
 
  Push state: guix-zephyr reduced master → syna-synet: done (previous turn). syna-synet/guix-synaptics: untouched, still empty, per your instruction. Notes updated: both worktrees' CURRENT_STATE.md, root breadcrumb, and the profiler repo breadcrumb.
 
-# Task 9 Pending
+# Task 9 Done
 
 The profiler agent at ../../zephyr/profiler is done with its edits to
 guix-synaptics.  Merge those into your main, test, and push.
+
+# Task 10 Pending
+
+Major cleanup tasks required.  guix-synaptics should just be a simple scheme repo with guix stuff only.  Anything specific to the profiler (except the guix package definitions) should be moved to the profiler repo at ../../zephyr/profiler.  That profiler will be publicly accessable in the future, but for now use an orgin that points to the local path here.
+
+I already had the profiler project copy things from this repo into itself.  Finish cleaning up things here until only markdown, scheme, and text files remain (.gitignore is fine).  If there is something to be removed that is important for profiler, move it there.  If there is something else that seems important that is being removed, move it to another directory in ../ and note it to the user.
