@@ -18,8 +18,9 @@ excluded):
 | `release` | wheel-contents layout: `iree/`, `torq/`, `requirements.txt`, incl. the 5 firmware symlinks (`iree/_runtime_libs/{iree-compile,iree-opt,iree-link,iree-lld,torq-compile}` → `../compiler/_mlir_libs/…`) |
 
 `release` mirrors the public v2.3.1 wheel contents (verified by file
-list and RUNPATH comparison against the wheels in
-guix-synaptics/scripts/scratch/), minus:
+list and RUNPATH comparison against the official wheels — kept
+outside git as verification references; see the task-7 notes in
+CURRENT_STATE.md), minus:
 - `libcoralnpu_simulator_mpact.so` (cmodel — excluded by design)
 - `*.dist-info/` (never present in the merged tree anyway)
 - `_package_test.py` (not in the python trees)

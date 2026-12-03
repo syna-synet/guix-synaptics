@@ -1,1 +1,0 @@
-/gnu/store/m31vlvwm79m89fk3xk0z4h7snk61y510-glibc-2.41/lib:/gnu/store/nb93wddhgyl6l0dfij5gd71gf4cmkiz1-gcc-14.3.0-lib/lib
