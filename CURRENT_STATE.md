@@ -1,7 +1,119 @@
 # CURRENT_STATE — guix-synaptics master (TORQ from source + zephyr integration)
-_Read top to bottom on resume. As of Session 7, master = my torq work +
-the zephyr branch merged in (tasks 8/9) + non-libre content moved out
-(task 7). Both merges and the push are DONE (see below).
+_Read top to bottom on resume. As of Session 8, master is a PURE GUIX
+CHANNEL: markdown/scheme/patches/text only, no blobs anywhere in its
+history, profiler firmware packaged from the profiler repo's local
+tarball. See Session 8 (task 10) at the top._
+
+## Session 8 (2026-12-03) — task 10 done: pure-channel repo + history de-blobbed + pushed
+
+### What the repo is now (master, pushed — see push state below)
+Only: `AGENTS.md`, `CURRENT_STATE.md`, `docs/integration-guix-zephyr.md`,
+`etc/news.txt`, `.gitignore`, `.guix-channel`, `.guix-channels`,
+`synaptics/packages.scm`, `synaptics/packages/{torq,zephyr,sr257,torq-sr2xx}.scm`,
+`synaptics/patches/**.patch`. No apps/, no tools/, no scripts/, no
+results/, no testdata/, no channels-zephyr. `.gitignore` slimmed to
+`__pycache__/ *.new logs/`.
+
+### Packaging: the profiler firmware is packaged HERE from a local origin
+- `(synaptics packages torq-sr2xx)` `zephyr-npu-profiler-sr257-rdk-cm85`
+  source = `(local-file
+  "/home/zacchae/.synaptics/zephyr/profiler/apps/npu-profiler-0.1.tar.xz")`
+  — the profiler repo's committed tarball (regenerated from its
+  apps/npu_profiler/ by apps/make-tarball.sh). User's instruction:
+  LOCAL PATH FOR NOW, swap to the global (public) origin when the
+  profiler goes live. (The old %sources-dir copy,
+  guix-sources/npu-profiler-0.1.tar.xz, is now orphaned — it is an
+  older variant carrying host/ + the west-era README; compiled content
+  is identical, proven by byte-identity below.)
+- VERIFIED: `guix time-machine -C .guix-channels -- build
+  zephyr-npu-profiler-sr257-rdk-cm85` from this repo (master 6b60951-era
+  tree) → out `m9bh9wi1…-zephyr-npu-profiler-sr257-rdk-cm85-0.1`,
+  **npu-profiler.bin md5 40847339dc29126c2e469a0feb61df71 =
+  BYTE-IDENTICAL to the board-proven image** (829,916 B; the one
+  profiled live on the SR200: face 100/100 @4356us). The store import
+  of the tarball (9wsfp9d8…) md5-matches the profiler's committed
+  tarball (e6abae0a…). All heavy inputs were store hits (ws bundle
+  yd81zscs… = a75llvqx content, zephyr base 9qr4kcnk…, SDKs).
+- The profiler repo's dev scheme (channels.scm/packages.scm/guix.scm)
+  is dev-convenience only (user). I updated channels.scm + scripts/
+  tm.sh + packages.scm comment there to point at THIS canonical master
+  (the zephyr worktree branch is merged; no branch pin needed) and left
+  those changes UNCOMMITTED for the profiler agent (breadcrumb in their
+  CURRENT_STATE.md). Per user: the profiler agent owns that chain now.
+
+### Task 10 file moves (all verified content-identical or intentionally newer)
+- → profiler repo `~/.synaptics/zephyr/profiler` (UNCOMMITTED there, for
+  their agent):
+  - `results/` (byte-identity refs live-{face,remote}-out + console
+    captures) → working tree `results/` (untracked by their gitignore);
+  - `tools/spi-catch{,2}.{py,sh}` → `server/boot/`;
+  - `apps/npu_profiler/host/{profiler_host.py,test_protocol_offline.py}`
+    (legacy predecessors of `server/profiler-server.py`) → `server/legacy/`;
+  - untracked `channels-{example,local}.scm` variants → repo root;
+  - channels.scm/tm.sh/packages.scm pointer updates (see above).
+- → archive `~/.synaptics/guix/guix-synaptics-archive/` (INDEX.md =
+  per-file rationale + usage):
+  - `tm.sh` (the .guix-channels checkout-cache-clearing wrapper; manual
+    equivalent in INDEX.md), `verify-torq-build.sh` + `e2e-smoke.py`
+    (torq-foss verification suite), `rebuild-scratch.sh` + `scratch/`
+    (original dress-rehearsal recipe; pinned revs match the package
+    origins), `build-sr257` (shell PoC guile builder),
+    `scheme-paren-check.py` (superseded by `../scheme-paren-check.scm`),
+    `out-job0/` (15M of tv.* board memory-dump artifacts, untracked
+    here, referenced by nothing).
+- → deleted outright (already in profiler or superseded):
+  `apps/npu_profiler/` (profiler's copy is the maintained one; diff was
+  only host/ + README), `testdata/face_input_synth.bin` (md5-identical
+  to the profiler's tracked copy), `tools/*` (profiler server/boot has
+  the newer version of every file — apbl-settle/boot-*/hostboot/make-
+  kit/sr200-guix-dev.c etc.), `scripts/tm-zephyr.sh` (superseded by
+  profiler scripts/tm.sh), `channels-zephyr` (superseded by profiler
+  channels.scm; its working tree had a corrupt duplicated list appended
+  — dropped).
+
+### History de-blob (user: "no blobs in git history at all", master only)
+- master's history carried 5 unique binary blobs (99MB total):
+  `scripts/scratch/torq_{compiler,runtime}.whl` (87.4M + 11.6M — the
+  task-7 verification-reference wheels), `testdata/face_input_synth.bin`
+  (100K), `results/live-{face,remote}-out/output_{0,1}.bin` (795 B +
+  3180 B; face/remote pairs are content-identical → 2 unique blobs).
+- Stripped with `git filter-branch --index-filter 'git rm --cached …'` 
+  over `master` (110 commits rewritten; tip TREE byte-identical —
+  verified `^{tree}` equal; all 5 blob SHAs unreachable from master —
+  verified via rev-list --objects). refs/original deleted.
+- sl26xx + zephyr branches left UNTOUCHED per user (the sl worktree may
+  have its own copies; check with that agent before ever rewriting
+  sl26xx). Consequence: LOCAL .git stays ~99M (those branches still
+  reference the pre-prune commits); the REMOTE master is now small.
+  GitHub keeps the old objects until its own gc runs after the
+  force-push (the 99MB wheel blobs disappear server-side on their own
+  within days).
+
+### Push state
+- syna-synet/guix-synaptics master: FORCE-PUSHED, pruned tip
+  (see commit hashes in `git log` — post-rewrite lineage ends
+  "task 10: reduce the repo to a pure guix channel" + the
+  CURRENT_STATE session-8 commit). Remote zephyr/sl26xx branches do
+  not exist (they were local-only); only master is on the remote.
+- Profiler repo: my changes UNCOMMITTED (theirs to commit; breadcrumb
+  written). syna-synet/profiler remote last push was theirs (9e57d91+
+  wrap-up).
+
+### Open / for the user
+- Task 10 label in AGENTS.md still says Pending (user flips labels).
+- The zephyr worktree `~/.synaptics/zephyr/guix-synaptics-zephyr`
+  (branch `zephyr`, fully merged into master) is now redundant —
+  nothing references it once the profiler agent commits the channel
+  pointer update. Deletable (`git worktree remove` + `git branch -d
+  zephyr`) whenever the user wants; not done here to avoid touching
+  another agent's checkout.
+- Future: when the profiler goes public, swap the firmware package's
+  local-file origin for the public one (one-line change in
+  synaptics/packages/torq-sr2xx.scm; the comment marks the spot).
+- If torq-compiler is ever re-verified: the suite is
+  `../guix-synaptics-archive/{verify-torq-build.sh,e2e-smoke.py,tm.sh}`
+  (INDEX.md has usage; reference outputs x9i7536q…/7b5ibpb0… are still
+  in the store).
 
 ## Session 7 (2026-11-29 ~21:30-23:00) — torq-foss VERIFIED; tasks 7/8/9 done; both repos pushed
 
