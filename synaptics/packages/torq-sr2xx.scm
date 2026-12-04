@@ -472,16 +472,22 @@ expects.")
     ;; The app source is the profiler repo's git working tree
     ;; (apps/npu_profiler/, tracked files only — git-predicate on the
     ;; repo root; the repo no longer commits a source tarball).
+    ;; NOTE: the select predicate is built with `delay' — channel
+    ;; instance builds compile the module in a sandboxed environment
+    ;; where the local path does not exist; local-file resolves (and
+    ;; calls select?) later, in the user process, where it does.
     ;; LOCAL PATH FOR NOW: the profiler repo (github syna-synet/profiler)
     ;; is not public yet; once it goes live, swap this for the public
     ;; origin (git-fetch of the app subtree or a published tarball URL)
     ;; and drop the local-file.
     (source
-     (let ((root "/home/zacchae/.synaptics/zephyr/profiler"))
+     (let* ((root "/home/zacchae/.synaptics/zephyr/profiler")
+            (pred (delay (git-predicate root))))
        (local-file (string-append root "/apps/npu_profiler")
                    "npu-profiler-app"
                    #:recursive? #t
-                   #:select? (git-predicate root))))
+                   #:select? (lambda (file stat)
+                               ((force pred) file stat)))))
     (build-system zephyr-build-system)
     (arguments
      `(#:configure-flags '("-DBOARD=sr257_rdk@C/sr257/cm85")
