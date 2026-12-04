@@ -1,0 +1,378 @@
+;;; Guix Synaptics --- Synaptics SL26xx "Astra" Smart Linux packages
+;;;
+;;; Kernel + bootloader for the SL26XX series (SL2610 "Astra
+;;; Machina" / Coralboard developer kit = KLAMATH SoC, A/B eMMC
+;;; boot), ported/adapted from the scratch files in
+;;; ~/.synaptics/guix/ (which targeted a different board generation,
+;;; see below):
+;;;
+;;;   sl26xx-linux        Custom kernel: Synaptics linux_6_12-main @
+;;;                       scarthgap_6.12_v2.4.0 with sl261x_defconfig
+;;;                       (the sl2610_emmc_linux_coralboard product's
+;;;                       CONFIG_LINUX_DEFCONFIG) and the Synaptics
+;;;                       driver repo (linux_6_12-drivers-synaptics @
+;;;                       same tag) overlaid into drivers/synaptics
+;;;                       (as meta-synaptics does in Yocto).
+;;;   sl26xx-linux-base   Same kernel WITHOUT the driver overlay
+;;;                       (control build).
+;;;   u-boot-klamath_suboot      eMMC SU-Boot (bootcmd=bootmmc; THE OS
+;;;                       bootloader, goes to bl_a/bl_b).
+;;;   u-boot-klamath_usb_suboot  USB SU-Boot (burn mode via
+;;;                       astra-update / usb-boot-tool).
+;;;   u-boot-klamath_spi_suboot  SPI SU-Boot (recovery; SD_BOOT jumper).
+;;;   drivers-synaptics   The driver tree as an out-of-tree
+;;;                       linux-module package against sl26xx-linux.
+;;;                       EXPERIMENTAL: the kernel packages above
+;;;                       already build these drivers in-tree; this
+;;;                       exists for reference / module-only updates.
+;;;
+;;; All pins match the scarthgap_6.12_v2.4.0 astra release (kernel,
+;;; drivers, and u-boot all at v2.4.0 — the u-boot doc notes
+;;; "check the release notes to confirm a compatible version of
+;;; U-Boot" when updating eMMC images).
+;;;
+;;; Board note: the scratch files in ~/.synaptics/guix/ targeted
+;;; "dolphin" u-boot boards + sl261x_core_defconfig — that SoC/board
+;;; combination is a different product (sl2611 uses
+;;; sl261x_core_defconfig; the SL2610/SL2619 Coralboard products use
+;;; KLAMATH + sl261x_defconfig, per syna-configs/product/
+;;; sl2610_emmc_linux_coralboard).  The dolphin builds were
+;;; unverified experiments; these klamath packages are what the
+;;; SL2610 needs.
+;;;
+;;; Pinned-guix (6d5255de9) adaptations vs the scratch files:
+;;;   * The overlay phase uses `cp -a` on the spliced origin input
+;;;     instead of copy-recursively: this guix's (guix build utils)
+;;;     does not export copy-recursively (it lives in
+;;;     (gnu build linux-modules), which is not among the kernel
+;;;     phase's default modules).
+;;;   * #:version is pinned to the Synaptics tree's own version:
+;;;     the base linux-libre-6.12 here is 6.12.62 while the
+;;;     Synaptics tree is newer, so inheriting the base version
+;;;     would misname the output.
+;;;   * sl26xx-linux is aarch64-only: sl261x_defconfig lives in
+;;;     arch/arm64/configs/ of the Synaptics tree.
+;;;   * The Synaptics overlay tree uses TRACE_INCLUDE_PATH . trace
+;;;     headers (dmabuf heaps, Mali g31, ...).  kbuild only puts the
+;;;     per-directory -I$(src)/-I$(obj) on the compile line when
+;;;     building OUT of the source tree (scripts/Makefile.lib,
+;;;     'ifdef building_out_of_srctree) — the vendor Yocto build is
+;;;     out-of-tree (KBUILD_OUTPUT), this guix build is in-tree, so
+;;;     the macro-expanded "./<name>.h" include cannot find the header.
+;;;     The 'fix-trace-include-dirs phase appends the missing -I to
+;;;     the owning Makefiles (the vendor's own -I$(srctree)/... style).
+;;;   * U-Boot runs in AArch64 mode: mach-synaptics/Kconfig has
+;;;     'select ARM64' for KLAMATH ("quad-core Cortex-A55") — the
+;;;     CONFIG_ARM=y line in the defconfigs is overridden by Kconfig
+;;;     (u-boot keeps arm64 support under arch/arm/).  So the
+;;;     aarch64-linux-gnu triplet is correct.  (Verified the hard way:
+;;;     an arm-linux-gnueabihf build dies in global_data.h on
+;;;     'register ... asm ("x18"): invalid register name'.)
+;;;
+;;; Build (from the repo root; commit first — the file:// channel
+;;; tracks the committed state of branch sl26xx):
+;;;   ./scripts/tm-sl.sh build --target=aarch64-linux-gnu sl26xx-linux
+;;;   ./scripts/tm-sl.sh build u-boot-klamath_suboot
+;;;
+;;; For context, the eMMC image assembly these feed (meta-synaptics
+;;; classes/image_synaimg.bbclass + recipes-kernel/linux/
+;;; linux-syna.inc):
+;;;   bl_a/bl_b   <- u-boot (klamath_suboot) [+ preload_ta if present]
+;;;   boot_a/boot_b <- [img_info 0xE11D][genx header (LNXB lz4 kernel
+;;;                     + LDTB dtb)][android bootimg v0] signed via
+;;;                     sign_image_v4 with the public dev keys
+;;;                     (syna-security/keys/chip/klamath/…)
+;;;   rootfs_a/rootfs_b <- ext4 (the Guix store)
+
+(define-module (synaptics packages astra)
+  #:use-module (gnu)
+  #:use-module (gnu packages bootloaders)
+  #:use-module (gnu packages linux)
+  #:use-module (guix build-system gnu)
+  #:use-module (guix build-system linux-module)
+  #:use-module (guix git-download)
+  #:use-module (guix packages)
+  #:use-module (guix utils)
+  #:use-module (ice-9 format)  ; define*
+
+  #:export (sl26xx-linux
+            sl26xx-linux-base
+            u-boot-klamath_suboot
+            u-boot-klamath_usb_suboot
+            u-boot-klamath_spi_suboot
+            drivers-synaptics))
+
+;; Tags/branches in the Synaptics astra (scarthgap) release series.
+(define %sl26xx-release "scarthgap_6.12_v2.4.0")
+
+(define %sl26xx-linux-source
+  (origin
+    (method git-fetch)
+    (uri (git-reference
+           (url "https://github.com/synaptics-astra/linux_6_12-main.git")
+           (commit %sl26xx-release)))
+    (sha256 (base32 "03p6pvy2v9xlmxwhc125b92q8rg7ba1520np3w5nq3gxj3hr7fpr"))))
+
+(define %sl26xx-drivers-source
+  (origin
+    (method git-fetch)
+    (uri (git-reference
+           (url "https://github.com/synaptics-astra/linux_6_12-drivers-synaptics.git")
+           (commit %sl26xx-release)))
+    (sha256 (base32 "04xijq24d5h75f58lbz518i7apwbra2kdn42szfvr3kwa60xaaly"))))
+
+(define %sl26xx-uboot-source
+  (origin
+    (method git-fetch)
+    (uri (git-reference
+           (url "https://github.com/synaptics-astra/boot-u-boot.git")
+           (commit %sl26xx-release)))
+    ;; NAR hash of the checkout of the tag commit (verified 2026-11-29
+    ;; via 'build -S'; computed from a depth-1 checkout minus .git).
+    (sha256 (base32 "179p7a3xlcgl6agwdvi2r1szq6pqxqjm7yy4wbji14dc1si1lxh2"))))
+
+(define %sl26xx-kernel-version "6.12.62")  ; Makefile of the Synaptics tree @ scarthgap_6.12_v2.4.0 (verified 2026-11-29)
+
+(define* (make-sl26xx-linux #:key (name "sl26xx-linux")
+                            (defconfig "sl261x_defconfig"))
+  (let ((base (customize-linux #:name name
+                               #:linux linux-libre-6.12
+                               #:source %sl26xx-linux-source
+                               #:defconfig defconfig)))
+    (package
+      (inherit base)
+      (arguments
+       (substitute-keyword-arguments (package-arguments base)
+         ((#:phases phases)
+          #~(modify-phases #$phases
+              (add-before 'configure 'dedupe-defconfig
+                ;; The vendor defconfig lists CONFIG_SYNAPTICS_INPUT twice
+                ;; (once '# ... is not set', once '=y'); guix's
+                ;; defconfig->alist rejects any duplicated option name.
+                ;; Keep the enabled line and drop the stale commented
+                ;; duplicate (kconfig "last wins" semantics, same result).
+                (lambda _
+                  (define read-line
+                    (module-ref (resolve-interface '(ice-9 rdelim))
+                                'read-line))
+                  (define (name-of line)
+                    (let ((s (if (string-contains line "#")
+                                 (substring line 2) line)))
+                      (if (string-contains s " is not set")
+                          (substring s 0 (string-index s #\space))
+                          (let ((e (string-index s #\=)))
+                            (and e (substring s 0 e))))))
+                  (for-each
+                   (lambda (file)
+                     (let* ((lines (with-input-from-file file
+                                     (lambda ()
+                                       (let loop ((l (read-line))
+                                                  (r '()))
+                                         (if (eof-object? l)
+                                             (reverse r)
+                                             (loop (read-line)
+                                                  (cons l r)))))))
+                            (enabled (filter-map
+                                      (lambda (l)
+                                        (and (not (string-contains l "#"))
+                                             (name-of l)))
+                                      lines))
+                            (kept (filter
+                                   (lambda (l)
+                                     (or (not (string-contains l
+                                                               " is not set"))
+                                         (not (member (name-of l)
+                                                      enabled))))
+                                   lines)))
+                       (unless (equal? lines kept)
+                         (call-with-output-file file
+                           (lambda (port)
+                             (for-each (lambda (l)
+                                         (display l port)
+                                         (newline port))
+                                       kept)
+                           #:exists 'replace)))))
+                   (find-files "arch" "_defconfig$")))))))))))
+
+(define-public sl26xx-linux
+  (let ((base (make-sl26xx-linux)))
+    (package
+      (inherit base)
+      (version %sl26xx-kernel-version)
+      (supported-systems '("aarch64-linux"))
+      (synopsis "Synaptics SL26xx (KLAMATH) custom Linux kernel")
+      (description
+       (string-append
+        "Linux kernel for the Synaptics SL26XX Smart Linux devices\n"
+        "(SL2610 \"Astra Machina\" developer kit, KLAMATH SoC), from the\n"
+        "Synaptics astra scarthgap release ("
+        %sl26xx-release
+        "):\nlinux_6_12-main, built with sl261x_defconfig (the\n"
+        "sl2610_emmc_linux_coralboard product's kernel configuration) and the\n"
+        "Synaptics driver tree (linux_6_12-drivers-synaptics) overlaid into\n"
+        "drivers/synaptics, as done by meta-synaptics in the Yocto build."))
+      (arguments
+       (substitute-keyword-arguments (package-arguments base)
+         ((#:phases phases)
+          #~(modify-phases #$phases
+              (add-after 'unpack 'add-synaptics-drivers
+                (lambda _
+                  (invoke "cp" "-a" #$%sl26xx-drivers-source
+                          "drivers/synaptics")
+                  ;; cp -a preserves the store's read-only modes;
+                  ;; later phases (patch-/bin/pwd, kbuild) write into
+                  ;; this tree, so make everything writable.
+                  (for-each (lambda (f)
+                              (false-if-exception
+                               (make-file-writable f)))
+                            (find-files "drivers/synaptics"
+                                        #:directories? #t))))
+              (add-after 'add-synaptics-drivers 'fix-trace-include-dirs
+                (lambda _
+                  ;; See the header note: in-tree kbuild omits
+                  ;; -I$(src)/-I$(obj); the TRACE_INCLUDE_PATH .
+                  ;; macro include of "./<name>.h" searches only -I
+                  ;; paths.  Append the header's directory to the
+                  ;; nearest Makefile up the tree (the one owning the
+                  ;; .c files that include it).  The overlay Makefiles
+                  ;; are read-only (cp -a from the store), so chmod
+                  ;; first.  Idempotent per directory.
+                  (let ((cwd (getcwd)))
+                    (define (patch-one hdr patched)
+                      ;; Patch HDR's owning Makefile; return the updated
+                      ;; PATCHED alist.
+                      (if (not (string-contains (read-file hdr)
+                                                "#define TRACE_INCLUDE_PATH ."))
+                          patched
+                          ;; find-files returns absolute names; the -I
+                          ;; line needs the source-root-relative form
+                          ;; (phases run in the source root).
+                          (let* ((rel (string-drop hdr
+                                                    (+ 1
+                                                     (string-length cwd))))
+                                 (hdr-dir (dirname rel))
+                                 (mk-dir
+                                  (let up ((d hdr-dir))
+                                    (if (file-exists?
+                                         (string-append d "/Makefile"))
+                                        d
+                                        (let ((p (dirname d)))
+                                          (if (string=? p d)
+                                              #f
+                                              (up p)))))))
+                            (if (or (not mk-dir)
+                                    (assoc hdr-dir patched))
+                                patched
+                                (let ((mk (string-append mk-dir "/Makefile")))
+                                  (make-file-writable mk)
+                                  (let ((port (open-file mk "a")))
+                                    (dynamic-wind
+                                     (const #t)
+                                     (lambda _
+                                       (display
+                                        (string-append
+                                         "\n# guix (in-tree build): kbuild omits -I$(src)/-I$(obj);\n"
+                                         "# needed by the TRACE_INCLUDE_PATH . macro include.\n"
+                                         "ccflags-y += -I$(srctree)/" hdr-dir "\n")
+                                        port))
+                                     (lambda _ (close-port port))))
+                                  (cons (cons hdr-dir #t) patched))))))
+                    (let loop ((files (find-files "drivers/synaptics"
+                                                  ".*_trace.*\\.h$"))
+                               (patched '()))
+                      (if (pair? files)
+                          (loop (cdr files)
+                                (patch-one (car files) patched))
+                          #t))))))))))))
+
+(define-public sl26xx-linux-base
+  (let ((base (make-sl26xx-linux #:name "sl26xx-linux-base")))
+    (package
+      (inherit base)
+      (version %sl26xx-kernel-version)
+      (supported-systems '("aarch64-linux"))
+      (synopsis "Synaptics SL26xx Linux kernel without the Synaptics drivers")
+      (description
+       "sl26xx-linux without the drivers/synaptics overlay; useful as
+a control build to separate kernel-tree issues from driver issues."))))
+
+(define (sl26xx-u-boot board suffix)
+  (let* ((board-name (string-append "klamath_" board))
+         (base (make-u-boot-package board-name "aarch64-linux-gnu")))
+    (package
+      (inherit base)
+      (version %sl26xx-release)
+      (source %sl26xx-uboot-source)
+      (synopsis (string-append
+                 "Synaptics U-Boot for the SL26xx (" board " variant)"))
+      (description
+       (string-append
+        "U-Boot for the Synaptics SL26XX Smart Linux devices (KLAMATH
+SoC) from the boot-u-boot astra scarthgap release ("
+        %sl26xx-release "), " suffix "."))
+      (arguments
+       (substitute-keyword-arguments (package-arguments base)
+         ((#:phases phases)
+          #~(modify-phases #$phases
+              (add-after 'unpack 'select-coralboard-dtb
+                ;; The defconfigs embed klamath-rdk (or myna2-rdk for
+                ;; the usb/spi variants) as DEFAULT_DEVICE_TREE; the
+                ;; sl2610_emmc_linux_coralboard product builds with
+                ;; EXT_DTB=klamath-coralboard instead.  Edit the
+                ;; defconfig BEFORE 'configure runs make <board>_defconfig
+                ;; (verify-config compares .config against this same
+                ;; edited file, so it stays consistent).
+                (lambda _
+                  (substitute* (string-append "configs/" #$board-name "_defconfig")
+                    (("CONFIG_DEFAULT_DEVICE_TREE=\"[^\"]*\"")
+                     "CONFIG_DEFAULT_DEVICE_TREE=\"klamath-coralboard\""))))
+              (add-after 'unpack 'relax-gcc14
+                ;; 2019.10-era code; the vendor SDK builds it with GCC 8.
+                ;; GCC 14 promotes several warnings to errors by default
+                ;; (implicit function declarations in C11 mode, etc.).
+                ;; Append to KBUILD_CFLAGS rather than passing CFLAGS on
+                ;; the make command line (which would clobber the base
+                ;; flags).
+                (lambda _
+                  (let ((port (open-file "Makefile" "a")))
+                    (dynamic-wind
+                      (const #t)
+                      (lambda ()
+                        (display "\nKBUILD_CFLAGS += -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion\n" port)
+                        (display "KBUILD_HOSTCFLAGS += -Wno-error=implicit-function-declaration\n" port))
+                      (lambda () (close-port port))))
+                  #t)))))))))
+
+(define-public u-boot-klamath_suboot
+  (sl26xx-u-boot "suboot"
+                 "The eMMC SU-Boot variant (bootcmd=bootmmc, A/B boot
+via the misc partition): the operating-system bootloader installed in
+the bl_a/bl_b eMMC partitions."))
+
+(define-public u-boot-klamath_usb_suboot
+  (sl26xx-u-boot "usb_suboot"
+                 "The USB SU-Boot variant, used to burn eMMC images
+from a USB host (astra-update / usb-boot-tool flow)."))
+
+(define-public u-boot-klamath_spi_suboot
+  (sl26xx-u-boot "spi_suboot"
+                 "The SPI SU-Boot variant, used for recovery boot from
+the internal SPI flash (SD_BOOT jumper attached)."))
+
+(define-public drivers-synaptics
+  (package
+    (name "drivers-synaptics")
+    (version %sl26xx-release)
+    (source %sl26xx-drivers-source)
+    (build-system linux-module-build-system)
+    (arguments (list #:tests? #f
+                     #:linux sl26xx-linux))
+    (synopsis "Synaptics SL26xx device drivers (out-of-tree modules)")
+    (description
+     "The linux_6_12-drivers-synaptics tree (NPU, display, and other
+SL26xx device drivers) built out-of-tree as loadable modules against
+sl26xx-linux.  EXPERIMENTAL: sl26xx-linux already builds these
+drivers in-tree, so this package is provided for reference and for
+module-only rebuilds.")
+    (home-page "https://github.com/synaptics-astra/linux_6_12-drivers-synaptics")
+    (license #f)))  ; Synaptics-proprietary driver tree
