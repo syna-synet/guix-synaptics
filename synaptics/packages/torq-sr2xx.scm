@@ -469,13 +469,19 @@ expects.")
     (name "zephyr-npu-profiler-sr257-rdk-cm85")
     (version "0.1")
     (home-page "https://github.com/syna-synet/profiler")
-    ;; The app source lives in the profiler repo (its committed tarball,
-    ;; regenerated from apps/npu_profiler/ by apps/make-tarball.sh).
-    ;; LOCAL PATH FOR NOW: the profiler repo is not public yet; once it
-    ;; goes live, swap this for the public origin (git-fetch or a
-    ;; published tarball URL) and drop the local-file.
-    (source (local-file
-             "/home/zacchae/.synaptics/zephyr/profiler/apps/npu-profiler-0.1.tar.xz"))
+    ;; The app source is the profiler repo's git working tree
+    ;; (apps/npu_profiler/, tracked files only — git-predicate on the
+    ;; repo root; the repo no longer commits a source tarball).
+    ;; LOCAL PATH FOR NOW: the profiler repo (github syna-synet/profiler)
+    ;; is not public yet; once it goes live, swap this for the public
+    ;; origin (git-fetch of the app subtree or a published tarball URL)
+    ;; and drop the local-file.
+    (source
+     (let ((root "/home/zacchae/.synaptics/zephyr/profiler"))
+       (local-file (string-append root "/apps/npu_profiler")
+                   "npu-profiler-app"
+                   #:recursive? #t
+                   #:select? (git-predicate root))))
     (build-system zephyr-build-system)
     (arguments
      `(#:configure-flags '("-DBOARD=sr257_rdk@C/sr257/cm85")
