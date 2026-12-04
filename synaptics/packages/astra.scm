@@ -229,6 +229,9 @@
                                         #:directories? #t))))
               (add-after 'add-synaptics-drivers 'fix-trace-include-dirs
                 (lambda _
+                  (define read-file
+                    (module-ref (resolve-interface '(ice-9 textual-ports))
+                                'read-file))
                   ;; See the header note: in-tree kbuild omits
                   ;; -I$(src)/-I$(obj); the TRACE_INCLUDE_PATH .
                   ;; macro include of "./<name>.h" searches only -I
