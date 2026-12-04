@@ -245,12 +245,15 @@
                                              "#define TRACE_INCLUDE_PATH ."
                                              hdr)))
                           patched
-                          ;; find-files returns absolute names; the -I
-                          ;; line needs the source-root-relative form
-                          ;; (phases run in the source root).
-                          (let* ((rel (string-drop hdr
-                                                    (+ 1
-                                                     (string-length cwd))))
+                          ;; find-files returns names relative to the
+                          ;; source root (its dir argument is relative;
+                          ;; phases run in the source root), so use
+                          ;; them directly for the -I line.
+                          (let* ((rel (if (string-prefix? "/" hdr)
+                                           (string-drop hdr
+                                                         (+ 1
+                                                          (string-length cwd)))
+                                           hdr))
                                  (hdr-dir (dirname rel))
                                  (mk-dir
                                   (let up ((d hdr-dir))
