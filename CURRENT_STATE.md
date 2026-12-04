@@ -1,8 +1,38 @@
 # CURRENT_STATE — guix-synaptics master (TORQ from source + zephyr integration)
 _Read top to bottom on resume. As of Session 8, master is a PURE GUIX
 CHANNEL: markdown/scheme/patches/text only, no blobs anywhere in its
-history, profiler firmware packaged from the profiler repo's local
-tarball. See Session 8 (task 10) at the top._
+history. The profiler firmware package now sources the profiler repo's
+WORKING TREE (tarball reference dropped — see breadcrumb below)._
+
+## Breadcrumb 2026-12-03 (profiler agent — Tasks 4/5 cross-repo update)
+
+The profiler repo (syna-synet/profiler, still private) finished its
+task 4 cleanup: its package (profiler/guix.scm) now builds from the git
+checkout, the committed source tarball is GONE from its history and
+disk.  Accordingly I pushed two commits to THIS master:
+
+- 91ba6ba — torq-sr2xx.scm: the transitional duplicate firmware
+  package's source switched from the (now nonexistent) tarball
+  local-file to a local-file of the profiler repo's apps/npu_profiler/
+  (recursive, git-predicate select on the repo root).
+- 4bf6678 — fix: the git-predicate is wrapped in delay/force.  Channel
+  instance builds compile the modules SANDBOXED, where the local
+  profiler path doesn't exist; an eager (git-predicate ROOT) at module
+  load blew up guix-synaptics.drv (canonicalize-path ENOENT).  
+  local-file's own select?/absolute-file-name are already deferred
+  (run at derivation-lowering time in the user process), so only the
+  predicate needed the thunk.
+
+Verified from the pushed master: the channel instance builds; the
+package builds; firmware npu-profiler.bin md5 40847339dc29126c2e469a0f
+eb61df71 (829,916 B) = byte-identical to the board-proven image (same
+as the profiler repo's own package, which now also builds from the
+checkout — its out: /gnu/store/fy5mgprb…-npu-profiler-0.1).
+
+Still transitional (their call, when the profiler repo goes public):
+swap that local-file for a public origin fetch.  Note the .guix-channel
+here still declares a file:// canonical url + a file:// guix-zephyr
+dependency — public-URL-izing is task-10 follow-up territory.
 
 ## Session 8 (2026-12-03) — task 10 done: pure-channel repo + history de-blobbed + pushed
 
