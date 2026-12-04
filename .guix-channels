@@ -4,10 +4,10 @@
 ;;;   guix time-machine -C .guix-channels -- build torq-compiler
 ;;;   guix time-machine -C .guix-channels -- shell torq-compiler -- ...
 ;;;
-;;; The guix-synaptics channel is the local working tree (file:// URL, no
-;;; introduction: signature verification only makes sense for the
-;;; public remote, and local commits are unsigned).  Commit before
-;;; building: a file:// channel tracks the committed state.
+;;; The guix-synaptics channel is the public repository (master); commit
+;;; AND push before building from a fresh machine.  (Local development
+;;; may point the URL at a file:// worktree instead — it just must not
+;;; be committed that way for public repos.)
 ;;;
 ;;; This file is deliberately NOT .scm: it lives in the channel source
 ;;; (the repository root), and the channel module union compiles every
@@ -18,24 +18,22 @@
 (list
  (channel
   (name 'guix-synaptics)
-  (url "file:///home/zacchae/.synaptics/guix/guix-synaptics"))
+  (url "https://github.com/syna-synet/guix-synaptics.git"))
 
  (channel
   (name 'guix)
-  ;; Local full-history clone of upstream guix at the pinned commit
-  ;; (~/.synaptics/guix/guix-6d5255de9-src, 1.1G; single-branch master,
-  ;; read-only use).  Why local: git.guix.gnu.org now 302-redirects to
-  ;; codeberg.org/guix/guix.git (time-machine's git does not follow the
-  ;; redirect: SSL error), direct codeberg clones die mid-transfer
-  ;; (early EOF), and the host's network cannot sustain the ~1.4G
-  ;; pack.  A clean one-time file:// clone of this mirror into the
-  ;; checkout cache takes a few minutes; do not kill a run mid-clone
-  ;; (a zombie cache without refs triggers slow re-fetch loops).
-  ;; Pinned to the real upstream commit, so the introduction
+  ;; Upstream guix, pinned to the real commit, so the introduction
   ;; authenticates and the commit is a true descendant of the
   ;; introduction's first signed commit (time-machine's
-  ;; validate-guix-channel).
-  (url "file:///home/zacchae/.synaptics/guix/guix-6d5255de9-src")
+  ;; validate-guix-channel).  First use on a given machine clones the
+  ;; full history (~1.4G).
+  ;; Host fallback: on the SL laptop, git.guix.gnu.org 302-redirects to
+  ;; codeberg (time-machine's git does not follow the redirect) and big
+  ;; packs have died mid-transfer; a full local clone exists at
+  ;; ~/.synaptics/guix/guix-6d5255de9-src — re-point this URL at
+  ;; file:///home/zacchae/.synaptics/guix/guix-6d5255de9-src if the
+  ;; fetch fails.
+  (url "https://git.guix.gnu.org/guix.git")
   (branch "master")
   (commit "6d5255de95c941d59b27d8d7477eba729ae850c2")
   (introduction
