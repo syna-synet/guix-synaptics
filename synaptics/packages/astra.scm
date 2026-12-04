@@ -229,9 +229,6 @@
                                         #:directories? #t))))
               (add-after 'add-synaptics-drivers 'fix-trace-include-dirs
                 (lambda _
-                  (define read-file
-                    (module-ref (resolve-interface '(ice-9 textual-ports))
-                                'read-file))
                   ;; See the header note: in-tree kbuild omits
                   ;; -I$(src)/-I$(obj); the TRACE_INCLUDE_PATH .
                   ;; macro include of "./<name>.h" searches only -I
@@ -244,8 +241,9 @@
                     (define (patch-one hdr patched)
                       ;; Patch HDR's owning Makefile; return the updated
                       ;; PATCHED alist.
-                      (if (not (string-contains (read-file hdr)
-                                                "#define TRACE_INCLUDE_PATH ."))
+                      (if (not (= 0 (system* "grep" "-qF"
+                                             "#define TRACE_INCLUDE_PATH ."
+                                             hdr)))
                           patched
                           ;; find-files returns absolute names; the -I
                           ;; line needs the source-root-relative form

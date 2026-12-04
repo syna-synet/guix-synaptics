@@ -191,7 +191,7 @@ The zephyr agent had this to say:
 The profiler agent at ../../zephyr/profiler is done with its edits to
 guix-synaptics.  Merge those into your main, test, and push.
 
-# Task 10 Pending
+# Task 10 Done
 
 Major cleanup tasks required.  guix-synaptics should just be a simple scheme repo with guix stuff only.  Anything specific to the profiler (except the guix package definitions) should be moved to the profiler repo at ../../zephyr/profiler.  That profiler will be publicly accessable in the future, but for now use an orgin that points to the local path here.
 
