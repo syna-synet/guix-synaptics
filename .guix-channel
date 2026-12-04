@@ -1,7 +1,7 @@
 (channel
  (version 0)
  (news-file "etc/news.txt")
- (url "file:///home/zacchae/.synaptics/guix/guix-synaptics")
+ (url "https://github.com/syna-synet/guix-synaptics.git")
  ;; This branch's package files import modules from the guix-zephyr
  ;; channel ((zephyr packages zephyr): the generic Zephyr build system
  ;; + packages).  Channel instances are built independently, so the
@@ -11,4 +11,4 @@
  ;; data, per read-channel-metadata — note the bare symbol.)
  (dependencies
   ((name guix-zephyr)
-   (url "file:///home/zacchae/.synaptics/guix/guix-zephyr"))))
+   (url "https://github.com/syna-synet/guix-zephyr.git"))))
