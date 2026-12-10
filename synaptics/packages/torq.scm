@@ -385,25 +385,19 @@ torq-compiler, but kept for the torq-proprietary variant).")
        ;; compiler stack (the base flags below).  The build/install
        ;; phases fork on the same predicate further down.
        #$@(if (target-aarch64?)
-              (append '("-DIREE_BUILD_COMPILER=OFF"
-                        "-DTORQ_ENABLE_ASTRA_MACHINA=ON"
-                        "-DTORQ_ENABLE_SOC_FPGA=OFF"
-                        "-DIREE_BUILD_TOOLS=OFF"
-                        "-DIREE_ENABLE_CPUINFO=OFF"
-                        "-DCPUINFO_BUILD_BENCHMARKS=OFF"
-                        "-DCPUINFO_BUILD_TOOLS=OFF"
-                        "-DBENCHMARK_ENABLE_GTEST_TESTS=OFF"
-                        "-DIREE_ENABLE_LIBBACKTRACE=OFF")
-                      ;; Host codegen tools: IREE's flatbuffer_c_library
-                      ;; runs iree-flatcc-cli from IREE_HOST_BIN_DIR when
-                      ;; cross-compiling (build_tools/cmake/
-                      ;; flatbuffer_c_library.cmake).  As a NATIVE input
-                      ;; the host torq-compiler resolves to the x86_64
-                      ;; build even in the cross derivation.
-                      (list (string-append
-                             "-DIREE_HOST_BIN_DIR="
-                             #$(this-package-native-input
-                                "torq-compiler") "/bin")))
+              '("-DIREE_BUILD_COMPILER=OFF"
+                "-DTORQ_ENABLE_ASTRA_MACHINA=ON"
+                "-DTORQ_ENABLE_SOC_FPGA=OFF"
+                "-DIREE_BUILD_TOOLS=OFF"
+                "-DIREE_ENABLE_CPUINFO=OFF"
+                "-DCPUINFO_BUILD_BENCHMARKS=OFF"
+                "-DCPUINFO_BUILD_TOOLS=OFF"
+                "-DBENCHMARK_ENABLE_GTEST_TESTS=OFF"
+                "-DIREE_ENABLE_LIBBACKTRACE=OFF")
+              ;; NB: -DIREE_HOST_BIN_DIR (the host codegen tools for the
+              ;; flatbuffer schema codegen) is added in the 'configure
+              ;; phase below, from %build-inputs -- a gexp can not nest a
+              ;; bare #$ native-input reference inside this #$@ branch.)
               '())
        ;; Host build type of the 2.3.1 release (scripts/configure_build.sh).
        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
@@ -478,7 +472,20 @@ torq-compiler, but kept for the torq-proprietary variant).")
                     ;; The default phase, from the phase list (the build
                     ;; system does not export it by name).
                     (default-configure (assoc-ref %standard-phases
-                                                  'configure)))
+                                                  'configure))
+                    ;; aarch64 (board) runtime build: the host-side codegen
+                    ;; tools (iree-flatcc-cli, which IREE's
+                    ;; flatbuffer_c_library invokes for the flatbuffer
+                    ;; schema headers).  IREE runs them from
+                    ;; IREE_HOST_BIN_DIR when cross-compiling.  This native
+                    ;; input exists only for the aarch64 build (the x86_64
+                    ;; build has no such input: assoc-ref yields #f).
+                    (host-torq (assoc-ref %build-inputs "torq-compiler"))
+                    (host-bin-flags (if host-torq
+                                        (list (string-append
+                                               "-DIREE_HOST_BIN_DIR="
+                                               host-torq "/bin"))
+                                        '())))
                ;; The clang driver (unlike guix's wrapped g++ driver) does
                ;; not inject store rpaths; probe one with g++ and pass it
                ;; to every link so try_run probes and built tools can
@@ -496,7 +503,7 @@ torq-compiler, but kept for the torq-proprietary variant).")
                         (list
                          #:outputs outputs
                          #:configure-flags
-                        (append configure-flags
+                        (append configure-flags host-bin-flags
                                 (list
                                  (string-append
                                   "-DCMAKE_EXE_LINKER_FLAGS=\"-Wl,-rpath="
