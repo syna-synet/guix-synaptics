@@ -393,7 +393,14 @@ torq-compiler, but kept for the torq-proprietary variant).")
                 "-DCPUINFO_BUILD_BENCHMARKS=OFF"
                 "-DCPUINFO_BUILD_TOOLS=OFF"
                 "-DBENCHMARK_ENABLE_GTEST_TESTS=OFF"
-                "-DIREE_ENABLE_LIBBACKTRACE=OFF")
+                "-DIREE_ENABLE_LIBBACKTRACE=OFF"
+                ;; cortex-a55 tuning, matching the yocto torq-runtime
+                ;; recipe (TUNE_CCARGS += -mtune=cortex-a55).  yocto strips
+                ;; the poky -mcpu=cortex-a55+crypto default; the guix
+                ;; cross-gcc default is generic aarch64, so -mtune alone
+                ;; yields the same tuning without pulling in crypto insns.
+                "-DCMAKE_C_FLAGS=-mtune=cortex-a55"
+                "-DCMAKE_CXX_FLAGS=-mtune=cortex-a55")
               '())
        ;; Host build type of the 2.3.1 release (scripts/configure_build.sh).
        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
@@ -1043,9 +1050,13 @@ llvm-project, torch-mlir and stablehlo pins).  The cmodel/coralnpu-mpact
 simulator path is excluded (no prebuilt binaries); the freestanding
 compiler-rt/llvm-libc archives the compiler embeds are built from
 source.  When cross-built for aarch64-linux-gnu, the same package
-instead builds the @emph{target} runtime the Synaptics NPU stack
-links against (mirroring the yocto torq-runtime recipe:
-@code{IREE_BUILD_COMPILER=OFF} + @code{TORQ_ENABLE_ASTRA_MACHINA=ON):
+instead builds the @emph{SL26xx (Astra, a.k.a. sl261x) target} runtime
+the Synaptics NPU stack links against.  NOTE: this is the sl261x
+runtime, NOT the SR2xx one -- the SR2xx/CM85 profiler runtime is
+cross-compiled inside the Zephyr npu-profiler application build (see
+(synaptics packages torq-sr2xx)), not produced by this package.  It
+mirrors the yocto torq-runtime recipe (@code{IREE_BUILD_COMPILER=OFF}
++ @code{TORQ_ENABLE_ASTRA_MACHINA=ON}, cortex-a55 tuned):
 @file{lib/libiree_runtime_unified.a}, the combined
 @file{lib/libdriver_torq_full.a} archive, the IREE runtime C API
 headers under @file{include/iree}, the @file{torq-runtime} pkg-config
