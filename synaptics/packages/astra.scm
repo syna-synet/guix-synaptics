@@ -20,11 +20,6 @@
 ;;;   u-boot-klamath_usb_suboot  USB SU-Boot (burn mode via
 ;;;                       astra-update / usb-boot-tool).
 ;;;   u-boot-klamath_spi_suboot  SPI SU-Boot (recovery; SD_BOOT jumper).
-;;;   drivers-synaptics   The driver tree as an out-of-tree
-;;;                       linux-module package against sl26xx-linux.
-;;;                       EXPERIMENTAL: the kernel packages above
-;;;                       already build these drivers in-tree; this
-;;;                       exists for reference / module-only updates.
 ;;;
 ;;; All pins match the scarthgap_6.12_v2.4.0 astra release (kernel,
 ;;; drivers, and u-boot all at v2.4.0 — the u-boot doc notes
@@ -99,8 +94,7 @@
             sl26xx-linux-base
             u-boot-klamath_suboot
             u-boot-klamath_usb_suboot
-            u-boot-klamath_spi_suboot
-            drivers-synaptics))
+            u-boot-klamath_spi_suboot))
 
 ;; Tags/branches in the Synaptics astra (scarthgap) release series.
 (define %sl26xx-release "scarthgap_6.12_v2.4.0")
@@ -369,21 +363,3 @@ from a USB host (astra-update / usb-boot-tool flow)."))
   (sl26xx-u-boot "spi_suboot"
                  "The SPI SU-Boot variant, used for recovery boot from
 the internal SPI flash (SD_BOOT jumper attached)."))
-
-(define-public drivers-synaptics
-  (package
-    (name "drivers-synaptics")
-    (version %sl26xx-release)
-    (source %sl26xx-drivers-source)
-    (build-system linux-module-build-system)
-    (arguments (list #:tests? #f
-                     #:linux sl26xx-linux))
-    (synopsis "Synaptics SL26xx device drivers (out-of-tree modules)")
-    (description
-     "The linux_6_12-drivers-synaptics tree (NPU, display, and other
-SL26xx device drivers) built out-of-tree as loadable modules against
-sl26xx-linux.  EXPERIMENTAL: sl26xx-linux already builds these
-drivers in-tree, so this package is provided for reference and for
-module-only rebuilds.")
-    (home-page "https://github.com/synaptics-astra/linux_6_12-drivers-synaptics")
-    (license #f)))  ; Synaptics-proprietary driver tree
