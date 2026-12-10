@@ -79,7 +79,9 @@
       ;; which the single-stage fetch+patch+verify checkout would
       ;; reject; a file:// git mirror is unreachable from the sandboxed
       ;; fetch, and full github clones are impractically slow on this
-      ;; host (~100 KB/s).
+      ;; host (~100 KB/s).  sha256 of the staged tarball (recorded
+      ;; 2026-12-09; content-addressed local-file interning):
+      ;; b6d35b3e61283467a5e5034dc1152e83c1d1702ecb2deb2fca17975d12f97561
       (source (local-file
                (string-append %sources-dir "/torq-compiler-ws-b090bbd.tar.xz")))
       (build-system zephyr-module-build-system)
@@ -102,7 +104,9 @@ Zephyr applications.")
       ;; porting.patch applied (made from store checkout
       ;; 4ws4zy99...-torq-iree-2.3.1-0.585aecc-checkout; the git-fetch
       ;; origin declared the unpatched tree's nar — same pre-patch sha
-      ;; bug as torq-compiler-ws above).
+      ;; bug as torq-compiler-ws above).  sha256 of the staged tarball
+      ;; (recorded 2026-12-09; content-addressed local-file interning):
+      ;; f5f535f1ebfdf1683f5d892475b0e5cfd915accd26ce71383c2d96b63d5d0003
       (source (local-file
                (string-append %sources-dir "/torq-iree-ws-585aecc.tar.xz")))
       (build-system zephyr-module-build-system)
@@ -122,7 +126,10 @@ the SR2xx SyNPU RTOS build.")
       (home-page "https://github.com/dvidelabs/flatcc")
       ;; Local tarball of the pin (unpatched; made from store checkout
       ;; yp03mnfg...-torq-flatcc-2.3.1-0.9362cd0-checkout) — see the
-      ;; torq-compiler-ws source comment for why local tarballs.
+      ;; torq-compiler-ws source comment for why local tarballs.  sha256
+      ;; of the staged tarball (recorded 2026-12-09; content-addressed
+      ;; local-file interning):
+      ;; e398155b431de36335a961cc1303b8821310b3826a6df015559fed21e7dc8196
       (source (local-file
                (string-append %sources-dir "/torq-flatcc-ws-9362cd0.tar.xz")))
       (build-system zephyr-module-build-system)

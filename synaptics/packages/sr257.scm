@@ -87,7 +87,10 @@
     (home-page "https://www.synaptics.com")
     ;; Local files are imported to the store verbatim (no origin wrapper:
     ;; in this Guix, `url-fetch' is an alias for `url-fetch*', which does
-    ;; not handle <local-file> records).
+    ;; not handle <local-file> records).  sha256 of the staged tarball
+    ;; (recorded 2026-12-09; local-file interning is content-addressed,
+    ;; so a changed tarball yields a new store path and a rebuild):
+    ;; d5a113f53be6799354ab218e24c7be6076474ed9bcf705b3e17c3ac49832afb8
     (source (local-file
              (string-append %sources-dir "/zephyr-srsdk-sr2xx-5411b3d4e.tar.xz")))
     (build-system zephyr-module-build-system)
@@ -108,6 +111,9 @@ HAL SDK into the Zephyr build.")
     (name "hal-synaptics")
     (version %sr22x-commit)
     (home-page "https://www.synaptics.com")
+    ;; sha256 of the staged tarball (recorded 2026-12-09; content-addressed
+    ;; local-file interning -- see the synaptics-sr2xx source comment):
+    ;; 988b9c1763cefeb1bf66c8de455daeee9ff3fb1e7d3b87480be05fefef98a9b8
     (source (local-file
              (string-append %sources-dir "/srsdk-iot-sr22x-bd34ea5c.tar.xz")))
     (build-system zephyr-module-build-system)

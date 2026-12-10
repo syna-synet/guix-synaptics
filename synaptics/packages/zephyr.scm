@@ -73,6 +73,10 @@
       ;; backups of both superseded tarballs in /tmp.  The resulting
       ;; store tree is content-identical to the fork-era checkout-based
       ;; package modulo the share/doc dir name.
+      ;; sha256 of the staged tarball (recorded 2026-12-09;
+      ;; content-addressed local-file interning -- a changed tarball
+      ;; yields a new store path and a rebuild):
+      ;; 6b53238ce202559d30fb3a7d16886adb18c285ae5ef034df3e7bcdfc858c65fb
       (source (local-file
                (string-append %sources-dir "/zephyr-4.4-684c9e8.tar.xz")))
       (build-system copy-build-system)
