@@ -402,8 +402,8 @@ torq-compiler, but kept for the torq-proprietary variant).")
                       ;; build even in the cross derivation.
                       (list (string-append
                              "-DIREE_HOST_BIN_DIR="
-                             (this-package-native-input
-                              "torq-compiler") "/bin")))
+                             #$(this-package-native-input
+                                "torq-compiler") "/bin")))
               '())
        ;; Host build type of the 2.3.1 release (scripts/configure_build.sh).
        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
