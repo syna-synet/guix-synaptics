@@ -379,7 +379,7 @@ torq-compiler, but kept for the torq-proprietary variant).")
       ;; 'validate-needed-in-runpath, (guix build gremlin).)
       #:generator "Ninja"
       #:configure-flags
-      #~(append (list
+      #~(list
        ;; aarch64 (board) target: build the runtime-only stack -- no
        ;; compiler, the TORQ NPU HAL driver on.  x86_64 (host): the
        ;; compiler stack (the base flags below).  The build/install
@@ -422,18 +422,14 @@ torq-compiler, but kept for the torq-proprietary variant).")
        "-DTORQ_ENABLE_SIMULATOR=OFF"
        ;; No AWS FPGA support.
        "-DTORQ_ENABLE_AWS_FPGA=OFF")
-                ;; aarch64 (board) runtime build: point IREE's flatbuffer
-                ;; schema codegen at the host codegen tools
-                ;; (iree-flatcc-cli) through IREE_HOST_BIN_DIR.  The host
-                ;; torq-compiler is a native input of the aarch64 build
-                ;; only; on x86_64 this `if` yields '() and the #%gexp-input
-                ;; in the untaken branch is never recorded, keeping the
-                ;; x86_64 derivation byte-identical.
-                (if (target-aarch64?)
-                    (list (string-append "-DIREE_HOST_BIN_DIR="
-                                         #$(this-package-native-input
-                                            "torq-compiler") "/bin"))
-                    '()))
+      ;; NB: -DIREE_HOST_BIN_DIR (the host codegen tools for the
+      ;; flatbuffer schema codegen, needed only by the aarch64 runtime
+      ;; build) is set in the aarch64 'build phase below, NOT here: a
+      ;; gexp can not nest a bare #$ native-input reference inside the
+      ;; #$@ branch above, and restructuring this list into an append
+      ;; changes the x86_64 derivation hash (forcing a needless LLVM
+      ;; rebuild).  The build phase re-runs cmake configure with the
+      ;; flag instead.
       #:phases
       #~(modify-phases %standard-phases
          ;; (No custom 'unpack: the standard gnu unpack copies the store
@@ -564,11 +560,28 @@ torq-compiler, but kept for the torq-proprietary variant).")
                      (for-each (lambda (v) (setenv v ""))
                                '("C_INCLUDE_PATH" "CPLUS_INCLUDE_PATH"
                                  "OBJC_INCLUDE_PATH" "OBJCPLUS_INCLUDE_PATH"))
-                     (let ((top (string-append (getenv "NIX_BUILD_TOP")
-                                               "/build"))
-                           (j (string-append "-j"
-                                             (number->string
-                                              (parallel-job-count)))))
+                     (let* ((workdir (getenv "NIX_BUILD_TOP"))
+                            (top (string-append workdir "/build"))
+                            (j (string-append "-j"
+                                              (number->string
+                                               (parallel-job-count))))
+                            (host-torq (assoc-ref %build-inputs
+                                                  "torq-compiler")))
+                       ;; aarch64 runtime build: the flatbuffer schema
+                       ;; codegen runs the host iree-flatcc-cli (a native
+                       ;; input).  IREE reads IREE_HOST_BIN_DIR at
+                       ;; configure time and then invokes the tool by an
+                       ;; absolute path (a real file dependency); re-run
+                       ;; cmake configure in the existing build tree to
+                       ;; set it.  The shared configure phase can not set
+                       ;; it without changing the x86_64 derivation (see
+                       ;; the configure-flags NB above).
+                       (when host-torq
+                         (invoke "cmake"
+                                 "-S" (string-append workdir "/source")
+                                 "-B" top
+                                 (string-append "-DIREE_HOST_BIN_DIR="
+                                                host-torq "/bin")))
                        (invoke "cmake" "--build" top "--target"
                                "iree_.._.._runtime_tools_torq-run-module"
                                "iree_runtime_unified"
