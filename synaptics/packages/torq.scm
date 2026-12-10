@@ -397,8 +397,17 @@ torq-compiler, but kept for the torq-proprietary variant).")
               '())
        ;; Host build type of the 2.3.1 release (scripts/configure_build.sh).
        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
-       "-DCMAKE_C_COMPILER=clang"
-       "-DCMAKE_CXX_COMPILER=clang++"
+       ;; Compiler selection: host clang on x86_64.  For the aarch64
+       ;; cross build do NOT name a compiler here -- guix's
+       ;; cmake-cross-build already passes the cross toolchain
+       ;; (-DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc + CMAKE_SYSTEM_NAME)
+       ;; ahead of these flags, and a -DCMAKE_C_COMPILER=clang here would
+       ;; override it (last -D wins) and emit host x86_64 code instead of
+       ;; aarch64.
+       #$@(if (target-aarch64?)
+              '()
+              '("-DCMAKE_C_COMPILER=clang"
+                "-DCMAKE_CXX_COMPILER=clang++"))
        "-DIREE_ENABLE_SPLIT_DWARF=ON"
        "-DIREE_ENABLE_THIN_ARCHIVES=ON"
        ;; The llvm-cpu backend builds the bundled clang/lld regardless;
