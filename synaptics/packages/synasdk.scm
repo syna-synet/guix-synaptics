@@ -34,12 +34,15 @@
   #:use-module (guix gexp)
   #:use-module (guix git-download)
   #:use-module (guix build-system meson)
+  #:use-module (guix build-system cmake)
   #:use-module (guix utils)
   #:use-module (gnu packages build-tools)   ; meson
   #:use-module (gnu packages gl)            ; mesa: egl/glesv2/gbm
   #:use-module (gnu packages xdisorg)       ; libdrm
   #:use-module (gnu packages pkg-config)
-  #:export (synasdk-syna-compositor))
+  #:use-module (synaptics packages torq)    ; torq-compiler (the torq runtime)
+  #:export (synasdk-syna-compositor
+            synasdk-synap-runtime))
 
 ;; meta-synaptics conf/syna-versions.conf pin: SYNA_SRCREV_APPLICATION
 ;; (branch scarthgap_6.12_v2.7.0 tip == this commit on 2026-12-09).
@@ -105,6 +108,84 @@ another DMA-BUF using EGL and GLES2, from the Synaptics Astra SDK
 (@code{application/syna-compositor}).  The SL26xx board build swaps
 the EGL/GLES2 provider to the Mali GPU stack (see the synaptics-guix
 channel); this libre build uses @code{mesa}.")
+    (license license:asl2.0)))
+
+;; --- synasdk-synap-runtime -------------------------------------------
+;;
+;; The SyNAP runtime (libsynap*.a + synapnb + synap-runtime.pc), from
+;; the SEPARATE public repo synaptics-synap/runtime (not the
+;; synaptics-astra org) at the SRCREV pinned by meta-synaptics
+;; synasdk-synap-runtime_git.bb (SYNAP_VERSION 3.0).  Apache-2.0.
+;;
+;; klamath (SL2619) configuration per the yocto recipe:
+;;   -DENABLE_TORQRUNTIME=ON -DENABLE_EBGRUNTIME=OFF + the IREE API
+;;   compat defines.  The torq runtime comes from torq-compiler
+;;   (guix-synaptics) per the task notes.
+;;
+;; NOTE: kernel/ is NOT built (the top level adds only lib/ + app/), so
+;; the heavyweight VSSDK build-tree dependency (FindVSSDK, kernel-only)
+;; does not apply.  app/ is largely option-gated/stubbed upstream.
+;; OPEN: find_package(torq-runtime) needs a torq-runtime cmake package;
+;; the current torq-compiler outputs (out = IREE tools +
+;; libIREECompiler.so; release = python wheel layout) ship none -- if
+;; the build fails there, rebuild torq-compiler per the latest
+;; guix-synaptics or adapt the find.  ENABLE_TFLITERUNTIME stays OFF
+;; for now (aarch64/board builds may want it ON + tensorflow).
+
+(define %synap-runtime-rev
+  "5f7961cfb27a1e09ae77922753793840155264bb")
+
+(define-public synasdk-synap-runtime
+  (package
+    (name "synasdk-synap-runtime")
+    (version "3.0")
+    (home-page "https://github.com/synaptics-synap/runtime")
+    (source
+     (origin
+       (method git-fetch)
+       (uri (git-reference
+             (url "https://github.com/synaptics-synap/runtime")
+             (commit %synap-runtime-rev)))
+       (file-name (git-file-name "synap-runtime" %synap-runtime-rev))
+       (sha256 (base32
+                "012bmp6cl62wcib9ndxkx9idj7ff8y8bp0phhajkmrcfisvcv13i"))))
+    (build-system cmake-build-system)
+    (arguments
+     (list
+      #:configure-flags
+      (list "-DCMAKE_BUILD_TYPE=Release"
+            "-DENABLE_TORQRUNTIME=ON"
+            "-DENABLE_EBGRUNTIME=OFF"
+            ;; IREE API compatibility (klamath CXXFLAGS append in the
+            ;; yocto recipe: IREE renamed IREE_WHOLE_BUFFER ->
+            ;; IREE_HAL_WHOLE_BUFFER and moved iree_allocator_system()
+            ;; behind IREE_ALLOCATOR_SYSTEM_CTL).
+            "-DCMAKE_CXX_FLAGS=-DIREE_ALLOCATOR_SYSTEM_CTL=iree_allocator_libc_ctl -DIREE_WHOLE_BUFFER=IREE_HAL_WHOLE_BUFFER")
+      #:phases
+      #~(modify-phases %standard-phases
+          (add-after 'install 'install-pc
+            (lambda* (#:key outputs #:allow-other-keys)
+              (let ((pcd (string-append (assoc-ref outputs "out")
+                                        "/lib/pkgconfig")))
+                (mkdir-p pcd)
+                ;; From meta-synaptics synap-runtime.pc.in, version
+                ;; filled in (SYNAP_VERSION 3.0).
+                (call-with-output-file
+                    (string-append pcd "/synap-runtime.pc")
+                  (lambda (port)
+                    (format port
+                            "Name: synap-runtime~%\
+Description: SyNAP Runtime libraries~%\
+Version: 3.0~%\
+Libs: -l:libsynap_postprocess.a -l:libsynap_preprocess.a -l:libsynap_app.a -l:libsynap_base.a -l:libsynap_img.a -lsynapnb -lm~%")))))))))
+    (inputs (list torq-compiler))
+    (native-inputs (list pkg-config))
+    (synopsis "SyNAP runtime libraries for the Synaptics NPU (Astra SDK)")
+    (description "The SyNAP runtime (libsynap_app/base/img, the pre/post
+process libraries and synapnb) from the Synaptics Astra SDK, with the
+TORQ NPU backend enabled.  Consumers locate it via the
+@file{synap-runtime.pc} pkg-config file (e.g., the
+application-gstreamer-plugins-syna synap plugin).")
     (license license:asl2.0)))
 
 ;;; synasdk.scm ends here
