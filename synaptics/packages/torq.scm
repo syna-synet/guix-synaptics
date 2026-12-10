@@ -340,7 +340,27 @@ torq-compiler, but kept for the torq-proprietary variant).")
     (sha256 (base32 "1xc4fkxrlf5fkarxg30q0l6kxrs2v0rdjizxikl7w4ki8hbwk5jb"))
     (patches (search-patches "torq-tools-link-order.patch"))))
 
-(define-public torq-compiler
+;; The native inputs shared by both builds.  The public torq-compiler
+;; below adds the host torq-compiler itself as a native input for the
+;; aarch64 build (its codegen tools); see %torq-compiler-native-inputs
+;; use there.
+(define %torq-compiler-native-inputs
+  (list clang            ; host compiler (release configure_build.sh)
+        lld              ; -fuse-ld=lld in the runtimes toolchain files
+        gcc              ; g++ for the store-rpath probe
+        binutils
+        coreutils findutils
+        linux-libre-headers  ; kernel headers for try_run probes
+        python python-pyyaml python-numpy  ; python bindings + PyYAML
+                                               ; for the llvm-libc hdrgen
+                                               ; codegen in the runtimes
+                                               ; sub-builds
+        patchelf))
+
+;; The base torq-compiler package.  A package may not refer to itself
+;; in its own definition, so the public package below (which adds the
+;; host tools as an aarch64-only native input) inherits this.
+(define torq-compiler%base
   (package
     (name "torq-compiler")
     (version "2.3.1")
@@ -365,15 +385,25 @@ torq-compiler, but kept for the torq-proprietary variant).")
        ;; compiler stack (the base flags below).  The build/install
        ;; phases fork on the same predicate further down.
        #$@(if (target-aarch64?)
-              '("-DIREE_BUILD_COMPILER=OFF"
-                "-DTORQ_ENABLE_ASTRA_MACHINA=ON"
-                "-DTORQ_ENABLE_SOC_FPGA=OFF"
-                "-DIREE_BUILD_TOOLS=OFF"
-                "-DIREE_ENABLE_CPUINFO=OFF"
-                "-DCPUINFO_BUILD_BENCHMARKS=OFF"
-                "-DCPUINFO_BUILD_TOOLS=OFF"
-                "-DBENCHMARK_ENABLE_GTEST_TESTS=OFF"
-                "-DIREE_ENABLE_LIBBACKTRACE=OFF")
+              (append '("-DIREE_BUILD_COMPILER=OFF"
+                        "-DTORQ_ENABLE_ASTRA_MACHINA=ON"
+                        "-DTORQ_ENABLE_SOC_FPGA=OFF"
+                        "-DIREE_BUILD_TOOLS=OFF"
+                        "-DIREE_ENABLE_CPUINFO=OFF"
+                        "-DCPUINFO_BUILD_BENCHMARKS=OFF"
+                        "-DCPUINFO_BUILD_TOOLS=OFF"
+                        "-DBENCHMARK_ENABLE_GTEST_TESTS=OFF"
+                        "-DIREE_ENABLE_LIBBACKTRACE=OFF")
+                      ;; Host codegen tools: IREE's flatbuffer_c_library
+                      ;; runs iree-flatcc-cli from IREE_HOST_BIN_DIR when
+                      ;; cross-compiling (build_tools/cmake/
+                      ;; flatbuffer_c_library.cmake).  As a NATIVE input
+                      ;; the host torq-compiler resolves to the x86_64
+                      ;; build even in the cross derivation.
+                      (list (string-append
+                             "-DIREE_HOST_BIN_DIR="
+                             (this-package-native-input
+                              "torq-compiler") "/bin")))
               '())
        ;; Host build type of the 2.3.1 release (scripts/configure_build.sh).
        "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
@@ -960,19 +990,8 @@ Cflags: -I~a~%"
                               "$ORIGIN/../../iree/_runtime_libs"))
                 (list pydir release))
                #t)))
-                 ))))) 
-    (native-inputs
-     (list clang            ; host compiler (release configure_build.sh)
-           lld              ; -fuse-ld=lld in the runtimes toolchain files
-           gcc              ; g++ for the store-rpath probe
-           binutils
-           coreutils findutils
-           linux-libre-headers  ; kernel headers for try_run probes
-           python python-pyyaml python-numpy  ; python bindings + PyYAML
-                                                  ; for the llvm-libc hdrgen
-                                                  ; codegen in the runtimes
-                                                  ; sub-builds
-           patchelf))
+                 )))))
+    (native-inputs %torq-compiler-native-inputs)
     (home-page "https://github.com/synaptics-torq/torq-compiler")
     (synopsis "Synaptics TORQ NPU compiler and runtime host tools")
     (description "Source build of the Synaptics TORQ 2.3.1 compiler and
@@ -994,4 +1013,20 @@ links against (mirroring the yocto torq-runtime recipe:
 headers under @file{include/iree}, the @file{torq-runtime} pkg-config
 file, and @command{torq-run-module}.)")
     (license license:asl2.0)))
+
+(define-public torq-compiler
+  (package
+    (inherit torq-compiler%base)
+    ;; The aarch64 (board) runtime build needs the host-side codegen
+    ;; tools (iree-flatcc-cli generates the flatbuffer schema headers
+    ;; the runtime compiles against); IREE runs them from
+    ;; IREE_HOST_BIN_DIR (passed in the configure flags above).  As a
+    ;; NATIVE input the host torq-compiler resolves to an x86_64
+    ;; derivation even in the cross build -- no cycle (the x86_64 build
+    ;; does not depend on the aarch64 one; and on x86_64 this branch is
+    ;; not taken at all, since a package may not depend on itself).
+    (native-inputs
+     (if (target-aarch64?)
+         (append %torq-compiler-native-inputs (list torq-compiler%base))
+         %torq-compiler-native-inputs))))
 
