@@ -77,7 +77,8 @@
             robin-map-src
             libbacktrace-src
             torq-compiler
-            torq-compiler-source))
+            torq-compiler-source
+            torq-runtime))
 
 ;; Pinned revisions, matching the synaptics west manifest (torq group):
 ;; ws/synaptics/west.yml pins torq-compiler b090bbd2, which pins
@@ -827,4 +828,207 @@ llvm-project, torch-mlir and stablehlo pins).  The cmodel/coralnpu-mpact
 simulator path is excluded (no prebuilt binaries); the freestanding
 compiler-rt/llvm-libc archives the compiler embeds are built from
 source.")
+    (license license:asl2.0)))
+
+;; --- torq-runtime ---------------------------------------------------------
+
+;; Remove the given keywords (and their single values) from a flat
+;; keyword list -- the inherit-and-override pattern (as in
+;; synaptics-guix's torq-proprietary.scm).
+(define (arguments-delete args keys)
+  (let loop ((in args)
+             (out '())
+             (skip? #f))
+    (cond
+     ((null? in) (reverse out))
+     (skip? (loop (cdr in) out #t))
+     ((member (car in) keys) (loop (cdr in) out #t))
+     (else (loop (cdr in) (cons (car in) out) #f)))))
+
+;; The TARGET runtime the Synaptics NPU stack links against --
+;; synasdk-synap-runtime's TORQ backend (see (synaptics packages
+;; synasdk)).  Mirrors the yocto recipe meta-synaptics
+;; recipes-synap/torq/torq-runtime_git.bb: the SAME sources as
+;; torq-compiler (inherited), built runtime-only --
+;; IREE_BUILD_COMPILER=OFF + TORQ_ENABLE_ASTRA_MACHINA=ON (the NPU
+;; target) -- so the TORQ HAL driver (libdriver_torq.a +
+;; libtorq_hw_TorqHw.a) is compiled, while the bundled clang,
+;; freestanding riscv32/x86 runtimes and the compiler-side tablegen
+;; steps of the torq-compiler build are skipped (the runtime uses the
+;; build-input clang, not the bundled one).
+;;
+;; Output layout (the yocto torq-runtime layout):
+;;   lib/libiree_runtime_unified.a
+;;   lib/libdriver_torq_full.a   -- the 25 runtime+driver static libs
+;;                                  combined into one archive
+;;   include/iree/**/*.h         -- IREE runtime C API headers (what
+;;                                  predictor_torq.hpp includes)
+;;   lib/pkgconfig/torq-runtime.pc
+;;   bin/torq-run-module
+;;
+;; This is the aarch64 (board) target runtime: the yocto recipe is
+;; COMPATIBLE_MACHINE=syna, cortex-a55-tuned.  For the board, build it
+;; for aarch64-linux (the board build machine via offload, or a cross
+;; toolchain); an x86_64 build yields the host runtime (development
+;; only, not for the board).  The python bindings target is not built
+;; here (synap-runtime is a C++ consumer); add
+;; iree_runtime_bindings_python_PyExtRt + the arch-renamed _runtime
+;; extension later if a python iree runtime package is wanted.
+(define-public torq-runtime
+  (package
+    (inherit torq-compiler)
+    (name "torq-runtime")
+    (arguments
+     (let* ((base (package-arguments torq-compiler))
+            (base-flags (assoc-ref base #:configure-flags))
+            (base-phases (assoc-ref base #:phases)))
+       (append
+        (arguments-delete base '(#:configure-flags #:phases))
+        (list
+         #:configure-flags
+         ;; The torq-compiler flags (clang, LOCAL_SYNC/LOCAL_TASK HAL
+         ;; drivers, python bindings, tests/samples off, simulator/aws
+         ;; fpga off) PLUS the runtime-only + NPU-target flags.
+         #~(append #$base-flags
+                   '("-DIREE_BUILD_COMPILER=OFF"
+                     "-DTORQ_ENABLE_ASTRA_MACHINA=ON"
+                     "-DTORQ_ENABLE_SOC_FPGA=OFF"
+                     "-DIREE_BUILD_TOOLS=OFF"
+                     "-DIREE_ENABLE_CPUINFO=OFF"
+                     "-DCPUINFO_BUILD_BENCHMARKS=OFF"
+                     "-DCPUINFO_BUILD_TOOLS=OFF"
+                     "-DBENCHMARK_ENABLE_GTEST_TESTS=OFF"
+                     "-DIREE_ENABLE_LIBBACKTRACE=OFF"))
+         #:phases
+         #~(modify-phases #$base-phases
+             ;; Runtime-only build: the unified runtime + the
+             ;; torq-run-module tool (which pulls in the TORQ HAL
+             ;; driver + the component static libs the combine step
+             ;; consumes).
+             (replace 'build
+               (lambda _
+                 (use-modules (guix build utils))
+                 ;; Same environment as the torq-compiler build: kernel
+                 ;; headers on CPATH; the host glibc include paths unset
+                 ;; so they do not leak into the build's try-compiles.
+                 (setenv "CPATH"
+                         (string-append (assoc-ref %build-inputs
+                                                   "linux-libre-headers")
+                                        "/include"))
+                 (for-each (lambda (v) (setenv v ""))
+                           '("C_INCLUDE_PATH" "CPLUS_INCLUDE_PATH"
+                             "OBJC_INCLUDE_PATH" "OBJCPLUS_INCLUDE_PATH"))
+                 (let ((top (string-append (getenv "NIX_BUILD_TOP") "/build"))
+                       (j (string-append "-j"
+                                         (number->string (parallel-job-count)))))
+                   (invoke "cmake" "--build" top "--target"
+                           "iree_.._.._runtime_tools_torq-run-module"
+                           "iree_runtime_unified"
+                           j))
+                 #t))
+             ;; Combine the runtime + TORQ-driver static libs into the
+             ;; single libdriver_torq_full.a -- the yocto recipe's
+             ;; do_combine_staticlib, in shell (the build env's
+             ;; coreutils+binutils; no extra builder guile modules).
+             (add-after 'build 'combine-staticlibs
+               (lambda _
+                 (use-modules (guix build utils))
+                 (let* ((workdir (getenv "NIX_BUILD_TOP"))
+                        (top (string-append workdir "/build"))
+                        (bindir (string-append (assoc-ref %build-inputs
+                                                          "binutils")
+                                               "/bin"))
+                        (ar (string-append bindir "/ar"))
+                        (ranlib (string-append bindir "/ranlib"))
+                        (tmp (string-append workdir "/combine_libs"))
+                        (combined (string-append top "/libdriver_torq_full.a"))
+                        (dep-libs
+                         "third_party/iree/runtime/plugins/TORQ/driver/libdriver_torq.a third_party/iree/runtime/src/iree/hal/utils/libiree_hal_utils_deferred_command_buffer.a third_party/iree/runtime/src/iree/hal/local/libiree_hal_local_local.a third_party/iree/runtime/src/iree/hal/local/libiree_hal_local_executable_loader.a third_party/iree/runtime/src/iree/base/internal/libiree_base_internal_arena.a third_party/iree/runtime/src/iree/hal/utils/libiree_hal_utils_resource_set.a third_party/iree/runtime/plugins/TORQ/torq_hw/libtorq_hw_TorqHw.a third_party/iree/runtime/src/iree/base/internal/libiree_base_internal_fpu_state.a third_party/iree/runtime/src/iree/hal/utils/libiree_hal_utils_semaphore_base.a third_party/iree/runtime/src/iree/hal/local/libiree_hal_local_executable_environment.a third_party/iree/runtime/src/iree/hal/utils/libiree_hal_utils_files.a third_party/iree/runtime/src/iree/hal/utils/libiree_hal_utils_executable_header.a third_party/iree/runtime/src/iree/hal/utils/libiree_hal_utils_caching_allocator.a third_party/iree/runtime/src/iree/io/libiree_io_stream.a third_party/iree/runtime/src/iree/base/internal/libiree_base_internal_atomic_slist.a third_party/iree/runtime/src/iree/base/internal/libiree_base_internal_cpu.a third_party/iree/runtime/src/iree/hal/libiree_hal_hal.a third_party/iree/runtime/src/iree/tooling/libiree_tooling_numpy_io.a third_party/iree/runtime/src/iree/hal/utils/libiree_hal_utils_file_transfer.a third_party/iree/runtime/src/iree/base/internal/libiree_base_internal_flags.a third_party/iree/runtime/plugins/TORQ/driver/registration/libdriver_registration_registration.a third_party/iree/runtime/src/iree/hal/local/plugins/registration/libiree_hal_local_plugins_registration_registration.a third_party/iree/runtime/src/iree/hal/local/libiree_hal_local_executable_plugin_manager.a third_party/iree/runtime/src/iree/hal/local/loaders/registration/libiree_hal_local_loaders_registration_registration.a third_party/iree/build_tools/third_party/flatcc/libflatcc_parsing.a"))
+                   (invoke "sh" "-c"
+                           (string-append
+                            "set -e\n"
+                            "rm -rf " tmp "\nmkdir -p " tmp "\n"
+                            "for lib in " dep-libs "; do\n"
+                            "  src=\"" top "/$lib\"\n"
+                            "  if [ ! -f \"$src\" ]; then echo \"Missing archive: $src\" >&2; exit 1; fi\n"
+                            "  sub=\"" tmp "/${lib%.a}\"\n"
+                            "  mkdir -p \"$sub\"\n"
+                            "  (cd \"$sub\" && " ar " x \"$src\")\n"
+                            "  for o in \"$sub\"/*.o; do\n"
+                            "    if [ -f \"$o\" ]; then mv \"$o\" \"$sub/$(basename ${lib%.a})_$(basename \"$o\")\"; fi\n"
+                            "  done\n"
+                            "done\n"
+                            "rm -f " combined "\n"
+                            ar " rcs " combined
+                            " $(find " tmp " -type f -name '*.o')\n"
+                            ranlib " " combined " || true\n"))
+                 #t)))
+             ;; Install the runtime layout (the yocto do_install +
+             ;; do_install:append, minus the python bindings).
+             (replace 'install
+               (lambda* (#:key outputs #:allow-other-keys)
+                 (use-modules (guix build utils) (ice-9 ftw))
+                 (let* ((workdir (getenv "NIX_BUILD_TOP"))
+                        (top (string-append workdir "/build"))
+                        (iree-src
+                         (string-append workdir
+                                        "/source/third_party/iree/runtime/src"))
+                        (out (assoc-ref outputs "out"))
+                        (lib (string-append out "/lib"))
+                        (inc (string-append out "/include"))
+                        (bin (string-append out "/bin"))
+                        (pcd (string-append lib "/pkgconfig")))
+                   (mkdir-p lib) (mkdir-p inc)
+                   (mkdir-p bin)   (mkdir-p pcd)
+                   ;; static libs
+                   (copy-file
+                    (string-append top
+                                   "/third_party/iree/runtime/src/iree/runtime/libiree_runtime_unified.a")
+                    (string-append lib "/libiree_runtime_unified.a"))
+                   (copy-file (string-append top "/libdriver_torq_full.a")
+                              (string-append lib "/libdriver_torq_full.a"))
+                   ;; headers: every *.h under runtime/src, tree
+                   ;; preserved under include/ (so runtime/src/iree/
+                   ;; base/api.h -> include/iree/base/api.h; consumers
+                   ;; #include "iree/base/api.h" with -I<out>/include)
+                   (for-each
+                    (lambda (h)
+                      (let ((rel (substring h
+                                            (+ (string-length iree-src) 1))))
+                        (let ((dst (string-append inc "/" rel)))
+                          (mkdir-p (dirname dst))
+                          (copy-file h dst))))
+                    (find-files iree-src "\\.h$"))
+                   ;; pkg-config (yocto torq-runtime.pc).  Cflags points
+                   ;; at include/ (the headers live under include/iree
+                   ;; and consumers include "iree/..."; the yocto .pc's
+                   ;; -I${includedir}/iree is vestigial -- synap-runtime
+                   ;; uses its Find module with
+                   ;; SYNAP_SYSROOT_INCLUDEDIR=<out>/include).
+                   (call-with-output-file
+                       (string-append pcd "/torq-runtime.pc")
+                     (lambda (port)
+                       (format port
+                               "Name: torq-runtime~%\
+Description: TORQ runtime + IREE runtime headers~%\
+Version: 2.3.1~%\
+Libs: -L~a -ldriver_torq_full -liree_runtime_unified.a~%\
+Cflags: -I~a~%"
+                               lib inc)))
+                   ;; the runtime tool
+                   (copy-file
+                    (string-append top "/runtime/tools/torq-run-module")
+                    (string-append bin "/torq-run-module"))
+                   (chmod (string-append bin "/torq-run-module") #o755)
+                   #t))))))))
+    (synopsis "TORQ target runtime for the Synaptics NPU (SL26xx Astra)")
+    (description "The Synaptics TORQ target runtime -- the IREE runtime
+with the TORQ NPU HAL driver -- that the Synaptics NPU stack links
+against (synasdk-synap-runtime's TORQ backend).  Built runtime-only
+from the torq-compiler sources (IREE_BUILD_COMPILER=OFF,
+TORQ_ENABLE_ASTRA_MACHINA=ON): the unified runtime static library, the
+combined TORQ-driver archive, the IREE runtime C API headers, the
+torq-runtime pkg-config file, and the torq-run-module tool.  This is
+the aarch64 board target runtime (yocto COMPATIBLE_MACHINE=syna,
+cortex-a55).")
     (license license:asl2.0)))
