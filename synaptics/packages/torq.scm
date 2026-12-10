@@ -644,12 +644,19 @@ torq-compiler, but kept for the torq-proprietary variant).")
                               (string-append workdir
                                              "/source/third_party/iree/runtime/src"))
                              (out (assoc-ref outputs "out"))
+                             (release (assoc-ref outputs "release"))
                              (lib (string-append out "/lib"))
                              (inc (string-append out "/include"))
                              (bin (string-append out "/bin"))
                              (pcd (string-append lib "/pkgconfig")))
                         (mkdir-p lib) (mkdir-p inc)
                         (mkdir-p bin)   (mkdir-p pcd)
+                        ;; The aarch64 runtime build has no python wheel
+                        ;; layout, so the release output stays empty; create
+                        ;; it anyway because the post-install phases
+                        ;; (reset-gzip-timestamps et al.) run find-files over
+                        ;; every declared output and fail on a missing dir.
+                        (mkdir-p release)
                         ;; static libs
                         (copy-file
                          (string-append top
