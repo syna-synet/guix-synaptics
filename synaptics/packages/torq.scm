@@ -581,7 +581,14 @@ torq-compiler, but kept for the torq-proprietary variant).")
                                  "-S" (string-append workdir "/source")
                                  "-B" top
                                  (string-append "-DIREE_HOST_BIN_DIR="
-                                                host-torq "/bin")))
+                                                host-torq "/bin")
+                                 ;; The combine-staticlibs phase extracts
+                                 ;; the runtime archives with binutils ar,
+                                 ;; which cannot read the thin archives
+                                 ;; IREE_ENABLE_THIN_ARCHIVES=ON (a common
+                                 ;; flag) produces; the runtime build does
+                                 ;; not need them.
+                                 "-DIREE_ENABLE_THIN_ARCHIVES=OFF"))
                        (invoke "cmake" "--build" top "--target"
                                "iree_.._.._runtime_tools_torq-run-module"
                                "iree_runtime_unified"
