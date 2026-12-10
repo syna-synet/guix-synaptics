@@ -40,7 +40,7 @@
   #:use-module (gnu packages gl)            ; mesa: egl/glesv2/gbm
   #:use-module (gnu packages xdisorg)       ; libdrm
   #:use-module (gnu packages pkg-config)
-  #:use-module (synaptics packages torq)    ; torq-runtime (the TORQ target runtime)
+  #:use-module (synaptics packages torq)    ; torq-compiler (its aarch64 build is the TORQ target runtime)
   #:export (synasdk-syna-compositor
             synasdk-synap-runtime))
 
@@ -125,8 +125,9 @@ channel); this libre build uses @code{mesa}.")
 ;; NOTE: kernel/ is NOT built (the top level adds only lib/ + app/), so
 ;; the heavyweight VSSDK build-tree dependency (FindVSSDK, kernel-only)
 ;; does not apply.  app/ is largely option-gated/stubbed upstream.
-;; The TORQ runtime comes from the torq-runtime package (guix-synaptics
-;; torq.scm): it installs lib/libiree_runtime_unified.a +
+;; The TORQ runtime comes from the torq-compiler package (guix-synaptics
+;; torq.scm) built for aarch64: that build installs
+;; lib/libiree_runtime_unified.a +
 ;; lib/libdriver_torq_full.a + the include/iree headers, exactly what the
 ;; source's cmake/modules/Findtorq-runtime.cmake consumes via
 ;; SYNAP_SYSROOT_INCLUDEDIR / SYNAP_SYSROOT_LIBDIR (passed in the
@@ -154,7 +155,7 @@ channel); this libre build uses @code{mesa}.")
     (arguments
      (list
       #:configure-flags
-      ;; A gexp so the SYNAP_SYSROOT_* flags can reference the torq-runtime
+      ;; A gexp so the SYNAP_SYSROOT_* flags can reference the torq-compiler
       ;; input's output via this-package-input.
       #~(list "-DCMAKE_BUILD_TYPE=Release"
               "-DENABLE_TORQRUNTIME=ON"
@@ -169,9 +170,9 @@ channel); this libre build uses @code{mesa}.")
               ;; INTERFACE library from SYNAP_SYSROOT_INCLUDEDIR and links
               ;; ${SYNAP_SYSROOT_LIBDIR}/{libiree_runtime_unified,libdriver_torq_full}.a.
               (string-append "-DSYNAP_SYSROOT_INCLUDEDIR="
-                             #$(this-package-input "torq-runtime") "/include")
+                             #$(this-package-input "torq-compiler") "/include")
               (string-append "-DSYNAP_SYSROOT_LIBDIR="
-                             #$(this-package-input "torq-runtime") "/lib"))
+                             #$(this-package-input "torq-compiler") "/lib"))
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'install 'install-pc
@@ -189,7 +190,7 @@ channel); this libre build uses @code{mesa}.")
 Description: SyNAP Runtime libraries~%\
 Version: 3.0~%\
 Libs: -l:libsynap_postprocess.a -l:libsynap_preprocess.a -l:libsynap_app.a -l:libsynap_base.a -l:libsynap_img.a -lsynapnb -lm~%")))))))))
-    (inputs (list torq-runtime))
+    (inputs (list torq-compiler))
     (native-inputs (list pkg-config))
     (synopsis "SyNAP runtime libraries for the Synaptics NPU (Astra SDK)")
     (description "The SyNAP runtime (libsynap_app/base/img, the pre/post
