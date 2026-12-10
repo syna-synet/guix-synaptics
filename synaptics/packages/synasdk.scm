@@ -40,7 +40,7 @@
   #:use-module (gnu packages gl)            ; mesa: egl/glesv2/gbm
   #:use-module (gnu packages xdisorg)       ; libdrm
   #:use-module (gnu packages pkg-config)
-  #:use-module (synaptics packages torq)    ; torq-compiler (the torq runtime)
+  #:use-module (synaptics packages torq)    ; torq-runtime (the TORQ target runtime)
   #:export (synasdk-syna-compositor
             synasdk-synap-runtime))
 
@@ -125,12 +125,13 @@ channel); this libre build uses @code{mesa}.")
 ;; NOTE: kernel/ is NOT built (the top level adds only lib/ + app/), so
 ;; the heavyweight VSSDK build-tree dependency (FindVSSDK, kernel-only)
 ;; does not apply.  app/ is largely option-gated/stubbed upstream.
-;; OPEN: find_package(torq-runtime) needs a torq-runtime cmake package;
-;; the current torq-compiler outputs (out = IREE tools +
-;; libIREECompiler.so; release = python wheel layout) ship none -- if
-;; the build fails there, rebuild torq-compiler per the latest
-;; guix-synaptics or adapt the find.  ENABLE_TFLITERUNTIME stays OFF
-;; for now (aarch64/board builds may want it ON + tensorflow).
+;; The TORQ runtime comes from the torq-runtime package (guix-synaptics
+;; torq.scm): it installs lib/libiree_runtime_unified.a +
+;; lib/libdriver_torq_full.a + the include/iree headers, exactly what the
+;; source's cmake/modules/Findtorq-runtime.cmake consumes via
+;; SYNAP_SYSROOT_INCLUDEDIR / SYNAP_SYSROOT_LIBDIR (passed in the
+;; configure-flags below).  ENABLE_TFLITERUNTIME stays OFF for now
+;; (aarch64/board builds may want it ON + tensorflow).
 
 (define %synap-runtime-rev
   "5f7961cfb27a1e09ae77922753793840155264bb")
@@ -153,14 +154,24 @@ channel); this libre build uses @code{mesa}.")
     (arguments
      (list
       #:configure-flags
-      (list "-DCMAKE_BUILD_TYPE=Release"
-            "-DENABLE_TORQRUNTIME=ON"
-            "-DENABLE_EBGRUNTIME=OFF"
-            ;; IREE API compatibility (klamath CXXFLAGS append in the
-            ;; yocto recipe: IREE renamed IREE_WHOLE_BUFFER ->
-            ;; IREE_HAL_WHOLE_BUFFER and moved iree_allocator_system()
-            ;; behind IREE_ALLOCATOR_SYSTEM_CTL).
-            "-DCMAKE_CXX_FLAGS=-DIREE_ALLOCATOR_SYSTEM_CTL=iree_allocator_libc_ctl -DIREE_WHOLE_BUFFER=IREE_HAL_WHOLE_BUFFER")
+      ;; A gexp so the SYNAP_SYSROOT_* flags can reference the torq-runtime
+      ;; input's output via this-package-input.
+      #~(list "-DCMAKE_BUILD_TYPE=Release"
+              "-DENABLE_TORQRUNTIME=ON"
+              "-DENABLE_EBGRUNTIME=OFF"
+              ;; IREE API compatibility (klamath CXXFLAGS append in the
+              ;; yocto recipe: IREE renamed IREE_WHOLE_BUFFER ->
+              ;; IREE_HAL_WHOLE_BUFFER and moved iree_allocator_system()
+              ;; behind IREE_ALLOCATOR_SYSTEM_CTL).
+              "-DCMAKE_CXX_FLAGS=-DIREE_ALLOCATOR_SYSTEM_CTL=iree_allocator_libc_ctl -DIREE_WHOLE_BUFFER=IREE_HAL_WHOLE_BUFFER"
+              ;; Locate the TORQ target runtime through the source's
+              ;; cmake/modules/Findtorq-runtime.cmake: it builds an
+              ;; INTERFACE library from SYNAP_SYSROOT_INCLUDEDIR and links
+              ;; ${SYNAP_SYSROOT_LIBDIR}/{libiree_runtime_unified,libdriver_torq_full}.a.
+              (string-append "-DSYNAP_SYSROOT_INCLUDEDIR="
+                             #$(this-package-input "torq-runtime") "/include")
+              (string-append "-DSYNAP_SYSROOT_LIBDIR="
+                             #$(this-package-input "torq-runtime") "/lib"))
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'install 'install-pc
@@ -178,7 +189,7 @@ channel); this libre build uses @code{mesa}.")
 Description: SyNAP Runtime libraries~%\
 Version: 3.0~%\
 Libs: -l:libsynap_postprocess.a -l:libsynap_preprocess.a -l:libsynap_app.a -l:libsynap_base.a -l:libsynap_img.a -lsynapnb -lm~%")))))))))
-    (inputs (list torq-compiler))
+    (inputs (list torq-runtime))
     (native-inputs (list pkg-config))
     (synopsis "SyNAP runtime libraries for the Synaptics NPU (Astra SDK)")
     (description "The SyNAP runtime (libsynap_app/base/img, the pre/post
