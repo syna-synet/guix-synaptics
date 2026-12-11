@@ -158,6 +158,13 @@ channel); this libre build uses @code{mesa}.")
       ;; A gexp so the SYNAP_SYSROOT_* flags can reference the torq-compiler
       ;; input's output via this-package-input.
       #~(list "-DCMAKE_BUILD_TYPE=Release"
+              ;; The source never includes GNUInstallDirs, so
+              ;; CMAKE_INSTALL_INCLUDEDIR is unset; lib/CMakeLists.txt then
+              ;; computes ${CMAKE_INSTALL_INCLUDEDIR}/synap == "/synap" and
+              ;; the PUBLIC_HEADER install tries to create /synap at the
+              ;; root.  Provide the standard value (yocto's cmake class does
+              ;; this for us).
+              "-DCMAKE_INSTALL_INCLUDEDIR=include"
               "-DENABLE_TORQRUNTIME=ON"
               "-DENABLE_EBGRUNTIME=OFF"
               ;; IREE API compatibility (klamath CXXFLAGS append in the
