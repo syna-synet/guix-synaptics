@@ -40,9 +40,48 @@
   #:use-module (gnu packages gl)            ; mesa: egl/glesv2/gbm
   #:use-module (gnu packages xdisorg)       ; libdrm
   #:use-module (gnu packages pkg-config)
+  #:use-module (gnu packages image-processing) ; opencv (for the cross-friendly variant)
   #:use-module (synaptics packages torq)    ; torq-compiler (its aarch64 build is the TORQ target runtime)
   #:export (synasdk-syna-compositor
-            synasdk-synap-runtime))
+            synasdk-synap-runtime
+            opencv/cross))
+
+;;; -----------------------------------------------------------------
+;;; opencv/cross -- OpenCV WITHOUT the Python bindings, so it can be
+;;; cross-compiled.
+;;;
+;;; GNU Guix's `opencv' builds the OpenCV-Python bindings into its main
+;;; output, which drags python-numpy (a `pyproject' build system) into
+;;; the TARGET tree.  `pyproject' does not support cross-builds, so any
+;;; package depending on `opencv' cannot be cross-compiled -- e.g. the
+;;; proprietary Synaptics GStreamer plugins (SL26xx), whose synap /
+;;; synaoverlay / synacompositor / synavideoconvertscale plugins only
+;;; need the C++ library, headers, and opencv4.pc, not the Python
+;;; bindings.
+;;;
+;;; This variant disables the bindings (BUILD_opencv_python3=OFF, the
+;;; LAST -D wins over the inherited =ON) and drops python/python-numpy
+;;; from the inputs.  It keeps the package name `opencv', so it is a
+;;; drop-in replacement that still installs opencv4.pc.
+(define-public opencv/cross
+  (package
+    (inherit opencv)
+    (inputs (modify-inputs (package-inputs opencv)
+              (delete "python" "python-numpy")))
+    (arguments
+     (substitute-keyword-arguments (package-arguments opencv)
+       ((#:configure-flags flags ''())
+        ;; cmake takes the LAST -D<var>, so append =OFF AFTER the
+        ;; inherited list (which sets BUILD_opencv_python3=ON).
+        #~(append #$flags (list "-DBUILD_opencv_python3=OFF")))))
+    (synopsis "Computer vision library (no Python bindings; cross-friendly)")
+    (description "A variant of OpenCV with the OpenCV-Python bindings
+disabled, so it does not pull @code{python-numpy} into the target tree
+and can therefore be cross-compiled.  It is a drop-in replacement for
+code{opencv} that provides the C++ library, the headers, and
+file{opencv4.pc}; use it for cross-builds, or whenever the Python
+bindings are not needed.")
+    (license license:bsd-3)))
 
 ;; meta-synaptics conf/syna-versions.conf pin: SYNA_SRCREV_APPLICATION
 ;; (branch scarthgap_6.12_v2.7.0 tip == this commit on 2026-12-09).
