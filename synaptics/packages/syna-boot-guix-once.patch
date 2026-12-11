@@ -1,0 +1,62 @@
+diff --git a/arch/arm/mach-synaptics/cmd/syna_boot.c b/arch/arm/mach-synaptics/cmd/syna_boot.c
+index 258ee8aa61..d443550dc9 100644
+--- a/arch/arm/mach-synaptics/cmd/syna_boot.c
++++ b/arch/arm/mach-synaptics/cmd/syna_boot.c
+@@ -618,6 +618,44 @@ retry_image_load:
+ 		}
+ 	}
+ 
++	/* guix one-time boot override (AGENTS.md [#A.1]): if the `guix_once'
++	 * env var holds a guix system store path (the <system>/boot program
++	 * to load), boot it for THIS boot only by prepending
++	 * `gnu.load=<guix_once>' to the bootargs env.  The guix initrd reads
++	 * gnu.load via find-long-option (FIRST match wins), and bootargs is
++	 * prepended before the boot container's own cmdline, so the override
++	 * wins over the container's default gnu.load.
++	 *
++	 * ONE-SHOT semantics (no automatic success check): consume (clear)
++	 * guix_once and saveenv FIRST, so the consume is persisted; THEN set
++	 * the bootargs override in MEMORY ONLY (no saveenv after).  The
++	 * override therefore applies to THIS boot, but the saved env keeps the
++	 * original bootargs + guix_once cleared, so the NEXT boot loads the
++	 * default — a true one-shot.  (Setting the override before saveenv
++	 * would persist gnu.load in bootargs and make EVERY boot use the
++	 * candidate.  Keeping the candidate is a separate deliberate
++	 * `guix system reconfigure' without --no-bootloader.)  This lives in
++	 * do_syna_boot (always compiled) rather than run_avb_verification
++	 * (gated by CONFIG_CMD_ABOOTIMG, which klamath_suboot does not set). */
++	{
++		const char *guix_once = env_get("guix_once");
++		if (guix_once && guix_once[0])
++		{
++			char oncebuf[512];
++			char *cur = env_get("bootargs");
++
++			/* Consume guix_once + persist the consume FIRST. */
++			snprintf(oncebuf, sizeof(oncebuf), "gnu.load=%s%s%s",
++				  guix_once, cur && cur[0] ? " " : "",
++				  cur && cur[0] ? cur : "");
++			env_set("guix_once", NULL);
++			env_save();
++			/* THEN apply the override in memory only (NOT saved),
++			 * so it is used for this boot and reverts next boot. */
++			env_set("bootargs", oncebuf);
++		}
++	}
++
+ 	boot_kernel_image(bootimg_hdr);
+ 	ret = 0;
+ 
+diff --git a/arch/arm/mach-synaptics/drivers/otp/klamath_otp.c b/arch/arm/mach-synaptics/drivers/otp/klamath_otp.c
+index 0b6de9021b..f4ff38ba73 100644
+--- a/arch/arm/mach-synaptics/drivers/otp/klamath_otp.c
++++ b/arch/arm/mach-synaptics/drivers/otp/klamath_otp.c
+@@ -23,6 +23,8 @@
+  */
+ 
+ #include <asm/io.h>
++#include <string.h>
++#include <string.h>
+ #include <linux/arm-smccc.h>
+ 
+ #include "misc_syna.h"

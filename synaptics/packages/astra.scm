@@ -303,7 +303,8 @@ a control build to separate kernel-tree issues from driver issues."))))
 (define (sl26xx-u-boot board suffix)
   (let* ((board-name (string-append "klamath_" board))
          (base (make-u-boot-package board-name "aarch64-linux-gnu")))
-    (package
+    (package-with-extra-patches
+     (package
       (inherit base)
       (version %sl26xx-release)
       (source %sl26xx-uboot-source)
@@ -345,7 +346,13 @@ SoC) from the boot-u-boot astra scarthgap release ("
                         (display "\nKBUILD_CFLAGS += -Wno-error=implicit-function-declaration -Wno-error=incompatible-pointer-types -Wno-error=int-conversion\n" port)
                         (display "KBUILD_HOSTCFLAGS += -Wno-error=implicit-function-declaration\n" port))
                       (lambda () (close-port port))))
-                  #t)))))))))
+                  #t)))))))
+     ;; guix one-time-boot signal (AGENTS.md [#A.1], the grub-reboot
+     ;; equivalent): syna_boot's do_syna_boot honors a `guix_once' u-boot
+     ;; env var -- prepend gnu.load=<guix_once> to bootargs for THIS boot
+     ;; only, then consume+saveenv (true one-shot).  Also the missing
+     ;; <string.h> include in klamath_otp.c.  See CURRENT_STATE.md [#A.1].
+     (list (local-file "syna-boot-guix-once.patch")))))
 
 (define-public u-boot-klamath_suboot
   (sl26xx-u-boot "suboot"
