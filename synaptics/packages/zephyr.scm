@@ -33,6 +33,7 @@
   #:use-module (gnu packages)
   #:use-module (gnu packages python)
   #:use-module (gnu packages python-xyz)
+  #:use-module (gnu packages python-build)   ; python-packaging (moved out of python-xyz in newer guix)
   #:use-module (gnu packages python-web)
   #:use-module (synaptics packages)
   #:export (zephyr-4.4-synaptics))

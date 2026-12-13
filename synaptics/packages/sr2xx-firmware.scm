@@ -66,6 +66,7 @@
   #:use-module (gnu packages compression)    ; xz (tar -J in the sandbox)
   #:use-module (gnu packages python)         ; python-3 (3.11)
   #:use-module (gnu packages python-xyz)     ; pyyaml jsonschema pyelftools
+  #:use-module (gnu packages python-build)   ; python-packaging (moved out of python-xyz in newer guix)
   #:use-module (gnu packages bootloaders)    ; dtc
   #:use-module (synaptics packages zephyr)   ; zephyr-4.4-synaptics
   #:use-module (synaptics packages sr257)    ; hal-synaptics + Zephyr modules
