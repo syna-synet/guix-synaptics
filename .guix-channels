@@ -30,12 +30,13 @@
   ;; Host fallback: on the SL laptop, git.guix.gnu.org 302-redirects to
   ;; codeberg (time-machine's git does not follow the redirect) and big
   ;; packs have died mid-transfer; a full local clone exists at
-  ;; ~/.synaptics/guix/guix-6d5255de9-src — re-point this URL at
-  ;; file:///home/zacchae/.synaptics/guix/guix-6d5255de9-src if the
-  ;; fetch fails.
+  ;; ~/.synaptics/guix/guix-<commit>-src — re-point this URL at
+  ;; file:///home/zacchae/.synaptics/guix/guix-<commit>-src if the
+  ;; fetch fails.  (The local clone must be checked out at the pinned
+  ;; commit below; it was last refreshed for 6d5255de9.)
   (url "https://git.guix.gnu.org/guix.git")
   (branch "master")
-  (commit "6d5255de95c941d59b27d8d7477eba729ae850c2")
+  (commit "5d16df327a45ca8e2bca79f8e0d66d911bc12392")
   (introduction
    (make-channel-introduction
     "9edb3f66fd807b096b48283debdcddccfea34bad"
