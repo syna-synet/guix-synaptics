@@ -22,18 +22,16 @@
 ;;;
 ;;; The Yocto recipe is driven by systemd + a udev rule and assumes an
 ;;; FHS layout (/usr/bin, /etc) plus a systemd-mounted configfs.  This
-;;; module adapts that for Guix:
+;;; module adapts the scripts for Guix:
 ;;;
 ;;;   * `ncm-gadget'      package: installs the scripts, repoints their
 ;;;                        COMMON_SCRIPT at the store, fixes the #!/bin/sh
 ;;;                        shebang, and wraps them with the runtime tools
 ;;;                        they invoke (mount, coreutils, awk, grep).
-;;;   * `ncm-gadget-service-type'
-;;;                        shepherd service: mounts configfs, runs
-;;;                        ncm-gadget-setup at boot (bringing up usb0),
-;;;                        and runs ncm-gadget-cleanup on stop.  IP
-;;;                        configuration is left to the usual Guix
-;;;                        static-networking/NetworkManager services.
+;;;
+;;; The shepherd service that runs them (mounts configfs, runs
+;;; ncm-gadget-setup at boot, ncm-gadget-cleanup on stop) lives in
+;;; (synaptics services ncm-gadget).
 ;;;
 ;;; The kernel side is already satisfied by the SL26xx kernel: the
 ;;; sl261x defconfig builds in CONFIG_USB_DWC2, CONFIG_USB_LIBCOMPOSITE,
@@ -56,16 +54,7 @@
   #:use-module (gnu packages gawk)
   #:use-module (gnu packages shellutils)
   #:use-module (gnu packages linux)
-  #:use-module (gnu services)
-  #:use-module (gnu services shepherd)
-  #:use-module (guix records)
-  #:use-module (srfi srfi-1)
-  #:export (ncm-gadget
-            ncm-gadget-service-type
-            ncm-gadget-configuration
-            ncm-gadget-configuration?
-            ncm-gadget-configuration-udc
-            ncm-gadget-configuration-ifname))
+  #:export (ncm-gadget))
 
 ;;; ----------------------------------------------------------------
 ;;; The gadget scripts package.
@@ -123,50 +112,4 @@ Controller.  Vendored verbatim (MIT) from the meta-synaptics
 @code{ncm-gadget-conf-configfs} recipe and repointed for the Guix store.")
     (license license:expat)))
 
-;;; ----------------------------------------------------------------
-;;; The service.
-;;; ----------------------------------------------------------------
-(define-record-type* <ncm-gadget-configuration>
-  ncm-gadget-configuration make-ncm-gadget-configuration
-  ncm-gadget-configuration?
-  (udc   ncm-gadget-configuration-udc
-         (default 'auto))          ; 'auto -> first /sys/class/udc/*
-  (ifname ncm-gadget-configuration-ifname
-          (default "usb0")))
-
-(define (ncm-gadget-shepherd-service config)
-  "Return a list of shepherd services configuring the NCM gadget."
-  (let ((ncm ncm-gadget))
-    (list
-     (shepherd-service
-      (provision '(ncm-gadget))
-      (documentation "Bring up the Synaptics NCM USB gadget (usb0).")
-      (requirement '(user-processes udev))
-      (start
-       ;; configfs must be mounted before the gadget scripts run (Yocto
-       ;; gets this from systemd's sys-kernel-config.mount).  The setup
-       ;; script then creates the g1 gadget + ncm.usb0 function and
-       ;; binds the first available UDC (f7b00000.usb on KLAMATH).
-       #~(lambda ()
-           (false-if-exception (mkdir-p "/sys/kernel/config"))
-           (false-if-exception
-            (system* "mount" "-t" "configfs" "none"
-                     "/sys/kernel/config"))
-           (zero? (system* #$(file-append ncm "/bin/ncm-gadget-setup")))))
-      (stop
-       #~(lambda ()
-           (zero? (system* #$(file-append ncm "/bin/ncm-gadget-cleanup")))))
-      (one-shot? #t)))))
-
-(define ncm-gadget-service-type
-  (service-type
-   (name 'ncm-gadget)
-   (description
-    "Configure the Synaptics KLAMATH board's NCM USB gadget, exposing
-the @code{usb0} network interface over the board's USB device-mode
-port.  Combine with a static-networking (or NetworkManager/DHCP)
-configuration for @code{usb0} to get an IP address.")
-   (default-value (ncm-gadget-configuration))
-   (extensions
-    (list (service-extension shepherd-root-service-type
-                             ncm-gadget-shepherd-service)))))
+;;; ncm-gadget.scm (packages) ends here
