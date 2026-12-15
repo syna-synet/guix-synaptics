@@ -90,6 +90,15 @@
 ;;; (HOSTCC = CC).  We build it with the klamath_suboot defconfig + the
 ;;; board's aarch64 toolchain.  fw_setenv is the SAME binary (it decides
 ;;; by argv[0]).
+;; Native-vs-cross helper for the env tools: on a native aarch64 board
+;; HOSTCC=gcc is the native cc and no CROSS_COMPILE prefix is needed; for
+;; cross builds (x86_64 host -> aarch64 target) prepend the aarch64 prefix.
+(define %fw-env-native?
+  (or (not (%current-target-system))
+      (string=? (%current-system) (%current-target-system))))
+(define %fw-env-cross-flag
+  (if %fw-env-native? '() (list "CROSS_COMPILE=aarch64-linux-gnu-")))
+
 (define-public sl26xx-fw-env-tools
   (package
     (name "sl26xx-fw-env-tools")
@@ -113,16 +122,20 @@
           (delete 'configure)
           (delete 'check)
           (replace 'build
-            (lambda* (#:key inputs #:allow-other-keys)
+            (lambda _
               ;; klamath_suboot defconfig -> .config, then build envtools.
-              ;; The kconfig host helpers need the kernel headers; the env
-              ;; tools are userspace aarch64 binaries (HOSTCC=gcc is the
-              ;; aarch64 cc when building for the board).
+              ;; The env tools are userspace aarch64 binaries.  HOSTCC=gcc
+              ;; is the aarch64 cc when building natively for the board;
+              ;; CROSS_COMPILE is only needed for cross builds (see
+              ;; %fw-env-cross-flag).  Do NOT add kernel-headers HOSTCFLAGS
+              ;; -- it shadows u-boot's include/linux/string.h and fails on
+              ;; <asm/string.h> (see the native-inputs note above).
               (setenv "ARCH" "arm")
-              (setenv "CROSS_COMPILE" "aarch64-linux-gnu-")
               (setenv "HOSTCC" "gcc")
-              (invoke "make" "klamath_suboot_defconfig")
-              (invoke "make" "envtools")))
+              (invoke "make" "klamath_suboot_defconfig"
+                      #$@%fw-env-cross-flag)
+              (invoke "make" "envtools"
+                      #$@%fw-env-cross-flag)))
           (replace 'install
             (lambda _
               (let ((bin (string-append #$output "/bin")))
