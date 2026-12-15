@@ -97,12 +97,15 @@
     (source %sl26xx-uboot-source)
     (build-system gnu-build-system)
     (native-inputs
-     ;; bison/flex for the kconfig helpers; gcc-toolchain for the host cc;
-     ;; linux-libre-headers for the kernel headers the kconfig host helpers
-     ;; include (linux/limits.h).  The env tools are userspace aarch64
+     ;; bison/flex for the kconfig helpers; gcc-toolchain for the host cc.
+     ;; (guix's own make-u-boot-package builds these kconfig host tools
+     ;; with NO kernel-headers HOSTCFLAGS -- adding -isystem <kernel
+     ;; headers>/include makes u-boot's own include/linux/string.h shadow
+     ;; the system one and fail on <asm/string.h>, so do NOT add
+     ;; linux-libre-headers here.)  The env tools are userspace aarch64
      ;; binaries built with the aarch64 toolchain (HOSTCC=gcc, the board's
      ;; native aarch64 cc when building for the board).
-     (list bison flex gcc-toolchain linux-libre-headers))
+     (list bison flex gcc-toolchain))
     (arguments
      (list
       #:phases
@@ -118,9 +121,6 @@
               (setenv "ARCH" "arm")
               (setenv "CROSS_COMPILE" "aarch64-linux-gnu-")
               (setenv "HOSTCC" "gcc")
-              (setenv "HOSTCFLAGS"
-                      (string-append "-isystem "
-                         (search-input-directory inputs "include")))
               (invoke "make" "klamath_suboot_defconfig")
               (invoke "make" "envtools")))
           (replace 'install
