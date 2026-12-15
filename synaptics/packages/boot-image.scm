@@ -455,7 +455,7 @@ around the guix-built u-boot-klamath_suboot.")
   (local-file "/gnu/november/bl-current.subimg"
               "bl.subimg"))
 
-(define-public sl26xx-bootloader
+(define* (sl26xx-bootloader #:key container)
   (package
    (name "sl26xx-bootloader")
    (version "0.1")
@@ -468,8 +468,12 @@ around the guix-built u-boot-klamath_suboot.")
               (use-modules (guix build utils))
               (mkdir-p #$output)
               (copy-file #$%imported-bl-subimg
-                         (string-append #$output "/bl.subimg")))))
-   (native-inputs '())
+                         (string-append #$output "/bl.subimg"))
+              ;; The os kernel-container (boot.subimg); the installer
+              ;; flashes it to the INACTIVE boot slot (A/B failover).
+              (copy-file #$(file-append container "/boot.subimg")
+                         (string-append #$output "/boot.subimg")))))
+   (inputs (list container))
    (home-page #f)
    (synopsis "Signed SL26XX SU-Boot bootloader image (bl.subimg)")
    (description
@@ -497,6 +501,39 @@ object can install it to bl_a/bl_b on reconfigure.")
         (catch #t
           (lambda () (system* "blockdev" "--rereadpt" device))
           (lambda args #t))
+        ;; Flash the os kernel-container (boot.subimg, carried in the
+        ;; bootloader package) to the INACTIVE boot slot -- A/B: leave the
+        ;; running system's container untouched.  The active slot is the
+        ;; one whose rootfs is mounted at / (rootfs_a=p12 -> slot a,
+        ;; rootfs_b=p13 -> slot b; u-boot+kernel share the bootctrl flag);
+        ;; write the OTHER boot slot (boot_a=p10, boot_b=p11).
+        (let ((boot-img (string-append bootloader "/boot.subimg")))
+          (let ((inactive
+                 (catch #t
+                   (lambda ()
+                     (with-input-from-file "/proc/mounts"
+                       (lambda ()
+                         (let lp ((line (read-line)))
+                           (cond
+                             ((eof-object? line) #f)
+                             ((and (string-contains line
+                                                    (string-append device "p13"))
+                                   (string-contains line " / "))
+                              "p10")  ; active b -> inactive boot_a
+                             ((and (string-contains line
+                                                    (string-append device "p12"))
+                                   (string-contains line " / "))
+                              "p11")  ; active a -> inactive boot_b
+                             (else (lp (read-line))))))))
+                   (lambda args #f))))
+            (if (and inactive (file-exists? boot-img))
+                (begin
+                  (format #t "installing SL26XX kernel container to ~a of ~a~%"
+                          inactive device)
+                  (copy-file boot-img (string-append device inactive)))
+                (format (current-error-port)
+                        "warning: cannot determine inactive A/B boot slot; "
+                        "skipping kernel-container flash~%"))))
         ;; Make THIS system the default boot: the bootcfg file (installed
         ;; by install-boot-config just before this runs) holds the boot
         ;; menu-entry's kernel arguments, one per line; feed the gnu.*
@@ -543,10 +580,10 @@ object can install it to bl_a/bl_b on reconfigure.")
                                      gnu)))))))
         #t)))
 
-(define-public sl26xx-uboot-bootloader
+(define* (sl26xx-uboot-bootloader #:key container)
   (bootloader
    (name 'sl26xx-uboot)
-   (package sl26xx-bootloader)
+   (package (sl26xx-bootloader #:container container))
    (installer sl26xx-install-bootloader)
    ;; SU-Boot reads its boot config from the android boot container /
    ;; u-boot env, not an extlinux.conf -- BUT guix 1.5.0's
