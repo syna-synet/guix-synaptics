@@ -7,10 +7,10 @@
 ;;; configuration is left to the usual Guix static-networking/
 ;;; NetworkManager services.
 ;;;
-;;; The scripts themselves (vendored verbatim, MIT, from the
-;;; meta-synaptics =ncm-gadget-conf-configfs= recipe) and their package
-;;; live in (synaptics packages ncm-gadget); see there for the
-;;; provenance and the Yocto->Guix adaptations.
+;;; The scripts themselves (fetched from the meta-synaptics
+;;; ncm-gadget-conf-configfs recipe, MIT) and their package live in
+;;; (synaptics packages ncm-gadget); see there for the provenance and
+;;; the Yocto->Guix adaptations.
 ;;;
 ;;; GNU Guix is free software; you can redistribute it and/or modify it
 ;;; under the terms of the GNU General Public License as published by
