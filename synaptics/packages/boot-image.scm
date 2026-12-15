@@ -50,6 +50,7 @@
   #:use-module (gnu bootloader)
   #:use-module (gnu bootloader extlinux)
   #:use-module (synaptics packages boot-once)
+  #:use-module (synaptics packages genx-img-v3)
   #:use-module (guix records)
   #:export (%syna-build
             %syna-security
@@ -219,7 +220,7 @@ scripts and closed genx_img_v3 ELF.")
               (define keys
                 (string-append (assoc-ref %build-inputs "syna-keys")
                                "/keys/chip/klamath/A0"))
-              (define glibc (assoc-ref %build-inputs "glibc"))
+              (define genx (assoc-ref %build-inputs "genx-img-v3"))
               (define lz4 (assoc-ref %build-inputs "lz4"))
               (define py (assoc-ref %build-inputs "python-wrapper"))
               (define bash-bin (assoc-ref %build-inputs "bash"))
@@ -266,40 +267,23 @@ scripts and closed genx_img_v3 ELF.")
                       "LINUX_KERNEL" "in_linux_kernel.bin"
                       "0x00000001")
 
-              ;; 5. sign with the public klamath dev keys (genx_v3).
-              ;; genx_img_v3 is a closed x86-64 ELF needing /lib64; run
-              ;; it through the store glibc loader via a shim on PATH.
-              (mkdir-p "wrap")
-              (call-with-output-file "wrap/genx_img_v3"
-                (lambda (port)
-                  ;; NOTE: no /bin/sh in guix build containers; use the
-                  ;; store bash.
-                  (display (string-append "#!" bash-bin "/bin/bash\n")
-                           port)
-                  (display "exec " port)
-                  (display (string-append
-                            glibc "/lib/ld-linux-x86-64.so.2") port)
-                  (display " --library-path " port)
-                  (display (string-append glibc "/lib") port)
-                  (display " " port)
-                  (display (string-append
-                            tools "/libexec/syna/genx_img_v3") port)
-                  (display " \"$@\"\n" port)))
-              (chmod "wrap/genx_img_v3" #o755)
-              (setenv "PATH"
-                      (string-append (getcwd) "/wrap:" (getenv "PATH")))
-
-              (invoke (string-append py "/bin/python")
-                      (string-append tools
-                         "/libexec/syna/gen_x_secure_image")
-                      "--chip-name=klamath" "--chip-rev=A0"
-                      "--img_type=LINUX_KERNEL" "--key_type=ree"
-                      "--length=0x0" "--extras=in_linux_kernel.bin"
-                      (string-append "--workdir-security-tools="
-                                     (getcwd) "/wrap")
-                      (string-append "--workdir-security-keys=" keys)
-                      "--tool-version=genx_v3"
-                      "--in_payload=raw.bin" "--out_store=signed.bin")
+              ;; 5. sign with the FOSS GENX v3 signer (genx-img-v3, ECDSA
+              ;; P-521).  This replaces the closed x86-64 genx_img_v3 ELF
+              ;; and the gen_x_secure_image orchestrator with tango's
+              ;; pure-Python reimplementation, which runs natively on
+              ;; aarch64 -- so the whole container build is FOSS and
+              ;; board-native (no host-x86_64 loader shim, no host glibc).
+              ;; The signature is accepted by the board's TEE (verified
+              ;; 2026-12-11).  key_type=ree -> the klamath A0 REE dev key.
+              (invoke (string-append genx "/bin/genx_img_v3")
+                      "--noenc" "-t" "LINUX"
+                      "-n" (string-append keys
+                           "/generic/ree/K1_C.EC521.priv.pem")
+                      "-s" "0x0" "-r" "0x0"
+                      "-x" "in_linux_kernel.bin"
+                      "-l" "0x0"
+                      "-i" "raw.bin"
+                      "-o" "signed.bin")
 
               ;; 6. prepend the 0xE11D img_info header -> boot.subimg
               (invoke (string-append bash-bin "/bin/bash")
@@ -315,10 +299,10 @@ scripts and closed genx_img_v3 ELF.")
     (list sl26xx-linux-board-initrd     ; kernel w/ embedded initrd (data)
           %syna-keys))            ; signing keys (data)
    (native-inputs
-    (list %syna-tools             ; genimg/mkbootimg/signers (host ELFs)
+    (list %syna-tools             ; genimg/mkbootimg/in_extras/prepend
           lz4
           python-wrapper
-          glibc                   ; host x86_64 glibc for the loader shim
+          genx-img-v3             ; FOSS GENX v3 signer (aarch64-native)
           bash
           coreutils
           xxd))
