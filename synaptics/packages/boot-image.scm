@@ -1,7 +1,7 @@
 ;; boot-image.scm — (boot-image) module: reproducible SIGNED vendor
 ;; images for the SL26XX (KLAMATH) boards, as guix derivations.
 ;;
-;;   %sl26xx-boot-image       boot_a/b subimg (kernel container):
+;;   sl26xx-boot-image        boot_a/b subimg (kernel container):
 ;;     lz4 Image -> genimg(LNXB+LDTB) -> mkbootimg(cmdline, base
 ;;     0x05000000) -> in_extras.py LINUX_KERNEL -> gen_x_secure_image
 ;;     (genx_v3, klamath/A0/ree public dev keys) -> prepend_image_info.sh
@@ -56,7 +56,7 @@
             %syna-security
             %syna-tools
             %syna-keys
-            %sl26xx-boot-image
+            sl26xx-boot-image
             %sl26xx-bootloader-image
             sl26xx-bootloader
             sl26xx-uboot-bootloader))
@@ -198,7 +198,7 @@ scripts and closed genx_img_v3 ELF.")
                  " gnu.load=" %system-path "/boot"))
 
 ;; ------------------------------------------------------- boot image
-(define-public %sl26xx-boot-image
+(define* (sl26xx-boot-image #:key initrd)
   (package
    (name "sl26xx-boot-image")
    (version "0.1")
@@ -215,7 +215,7 @@ scripts and closed genx_img_v3 ELF.")
                            (srfi srfi-26))
 
               (define out #$output)
-              (define kernel (assoc-ref %build-inputs "sl26xx-linux"))
+              (define kernel (assoc-ref %build-inputs "sl26xx-linux-board"))
               (define tools (assoc-ref %build-inputs "syna-tools"))
               (define keys
                 (string-append (assoc-ref %build-inputs "syna-keys")
@@ -296,7 +296,7 @@ scripts and closed genx_img_v3 ELF.")
    ;; Only data (the aarch64 kernel Image/DTBs, the keys) goes in
    ;; regular inputs.
    (inputs
-    (list sl26xx-linux-board-initrd     ; kernel w/ embedded initrd (data)
+    (list (sl26xx-linux-board-initrd #:initrd initrd)  ; kernel w/ embedded initrd
           %syna-keys))            ; signing keys (data)
    (native-inputs
     (list %syna-tools             ; genimg/mkbootimg/in_extras/prepend

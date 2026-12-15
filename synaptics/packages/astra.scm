@@ -376,18 +376,16 @@ sandbox) and the sl2619 device-tree blobs installed to
                            "sl261x-nand-overlay.dtbo"))))))))))))
 
 ;; Kernel variant with the guix initrd EMBEDDED (CONFIG_INITRAMFS_SOURCE).
-;; Rationale (board wrapper): this u-boot's android-ramdisk path hangs
-;; during the ramdisk copy (boot_ramdisk_high memmove, observed
-;; 2026-12-08); the vendor flow embeds an initramfs in the kernel, so we
-;; do the same.  The initrd is the guix initrd built from os.scm (mounts
-;; / = mmcblk0p13 and /gnu = mmcblk0p18, then loads gnu.load=<system>/boot).
-;; TODO: rebuild the initrd deterministically from os.scm instead of
-;; referencing the materialized store path below -- the current value is
-;; a board-specific guix store path and will not reproduce off-board.
-(define %sl26xx-board-initrd-path
-  "/gnu/store/2dj27q8slywj01hy9x4dqs634havdpmi-raw-initrd/initrd.cpio.gz")
-
-(define-public sl26xx-linux-board-initrd
+;; Rationale: this u-boot's android-ramdisk path hangs during the ramdisk
+;; copy (boot_ramdisk_high memmove, observed 2026-12-08); the vendor flow
+;; embeds an initramfs in the kernel instead, so we do the same.  INITRD
+;; is a file-like initrd.cpio.gz -- pass the os's OWN initrd
+;; (operating-system-initrd-file), so the embedded initrd tracks os.scm
+;; with no hard-coded store path.  Clean DAG: base kernel (sl26xx-linux-
+;; board) -> initrd -> this variant; this variant is a distinct derivation
+;; from the base kernel, so embedding an initrd that itself needs the base
+;; kernel's modules introduces no cycle.
+(define* (sl26xx-linux-board-initrd #:key initrd)
   (package
    (inherit sl26xx-linux-board)
    (arguments
@@ -397,11 +395,9 @@ sandbox) and the sl2619 device-tree blobs installed to
        #~(modify-phases #$phases
            (add-after 'configure 'embed-guix-initrd
              (lambda* (#:key inputs #:allow-other-keys)
-               (let ((initrd
-                      #$(local-file %sl26xx-board-initrd-path "initrd.cpio.gz")))
-                 (invoke "scripts/config" "--set-str"
-                         "CONFIG_INITRAMFS_SOURCE" initrd)
-                 (invoke "make" "olddefconfig"))))))))))
+               (invoke "scripts/config" "--set-str"
+                       "CONFIG_INITRAMFS_SOURCE" #$initrd)
+               (invoke "make" "olddefconfig")))))))))
 
 (define-public sl26xx-linux-base
   (let ((base (make-sl26xx-linux #:name "sl26xx-linux-base")))
