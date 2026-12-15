@@ -97,6 +97,8 @@
   #:use-module (ice-9 format)  ; define*
 
   #:export (sl26xx-linux
+            sl26xx-linux-board
+            sl26xx-linux-board-initrd
             sl26xx-linux-base
             u-boot-klamath_suboot
             u-boot-klamath_usb_suboot
@@ -135,11 +137,13 @@
 (define %sl26xx-kernel-version "6.12.62")  ; Makefile of the Synaptics tree @ scarthgap_6.12_v2.4.0 (verified 2026-11-29)
 
 (define* (make-sl26xx-linux #:key (name "sl26xx-linux")
-                            (defconfig "sl261x_defconfig"))
+                            (defconfig "sl261x_defconfig")
+                            (configs '()))
   (let ((base (customize-linux #:name name
                                #:linux linux-libre-6.12
                                #:source %sl26xx-linux-source
-                               #:defconfig defconfig)))
+                               #:defconfig defconfig
+                               #:configs configs)))
     (package
       (inherit base)
       (arguments
@@ -289,6 +293,115 @@
                           (loop (cdr files)
                                 (patch-one (car files) patched))
                           #t))))))))))))
+
+;; Board-enablement kernel config fragments for the SL2619 guix board:
+;; Magic SysRq (soft-reset / serial-break recovery, AGENTS.md "obviate
+;; hard resets") plus the namespace/cgroup options guix-daemon needs to
+;; build derivations in fresh namespaces -- without CONFIG_NAMESPACES the
+;; sandbox clone(CLONE_NEWNS|...) fails with "Invalid argument", so the
+;; board cannot act as an aarch64 guix build machine.
+(define %sl26xx-board-configs
+  '("CONFIG_MAGIC_SYSRQ=y"
+    "CONFIG_NAMESPACES=y"
+    "CONFIG_USER_NS=y"
+    "CONFIG_PID_NS=y"
+    "CONFIG_NET_NS=y"
+    "CONFIG_IPC_NS=y"
+    "CONFIG_UTS_NS=y"
+    "CONFIG_CGROUPS=y"))
+
+;; The kernel the SL2619 guix board actually runs (the board wrapper
+;; astra.scm's %astra-linux).  NOTE: this uses sl261x_core_defconfig,
+;; whereas the product sl26xx-linux above uses sl261x_defconfig -- the
+;; file header notes claim sl261x_defconfig is the SL2610/SL2619
+;; Coralboard product config and sl261x_core_defconfig was for the
+;; "dolphin"/sl2611 boards.  The board has run sl261x_core_defconfig +
+;; these enablement configs successfully; TODO: reconcile which defconfig
+;; the SL2619 should use (verify with an on-board build).  Also, unlike
+;; sl26xx-linux this omits fix-trace-include-dirs (the board builds fine
+;; without it) and uses the cp -a overlay style.
+(define-public sl26xx-linux-board
+  (let ((base (make-sl26xx-linux #:name "sl26xx-linux-board"
+                                 #:defconfig "sl261x_core_defconfig"
+                                 #:configs %sl26xx-board-configs)))
+    (package
+      (inherit base)
+      (version %sl26xx-kernel-version)
+      (supported-systems '("aarch64-linux"))
+      (synopsis "Synaptics SL26xx (KLAMATH) Linux kernel for the guix board")
+      (description
+       "sl26xx-linux with the SL2619 guix-board enablement config (Magic
+SysRq plus the namespaces/cgroups guix-daemon needs for its build
+sandbox) and the sl2619 device-tree blobs installed to
+/lib/dtbs/synaptics.")
+      (arguments
+       (substitute-keyword-arguments (package-arguments base)
+         ((#:phases phases)
+          #~(modify-phases #$phases
+              (add-after 'unpack 'add-synaptics-drivers
+                (lambda _
+                  (invoke "cp" "-a" #$%sl26xx-drivers-source
+                          "drivers/synaptics")
+                  ;; cp -a preserves the store's read-only modes; later
+                  ;; phases write into this tree, so make it writable.
+                  (for-each (lambda (f)
+                              (false-if-exception
+                               (make-file-writable f)))
+                            (find-files "drivers/synaptics"
+                                        #:directories? #t))))
+              (add-after 'install 'install-synaptics-dtbs
+                ;; The vendor synaptics/Makefile only lists legacy berlin4ct
+                ;; dtbs; kbuild's generic %.dtb: %.dts rule lets us build
+                ;; the sl2619 ones explicitly, like yocto does via
+                ;; KERNEL_DEVICETREE.
+                (lambda* (#:key outputs #:allow-other-keys)
+                  (invoke "make" "synaptics/sl2619-rdk.dtb"
+                          "synaptics/sl261x-haier-panel-overlay.dtbo"
+                          "synaptics/sl261x-ws-1080p-panel-overlay.dtbo"
+                          "synaptics/sl261x-ws-panel-overlay.dtbo"
+                          "synaptics/sl261x-lt9611-bridge-overlay.dtbo"
+                          "synaptics/sl261x-nand-overlay.dtbo")
+                  (let ((out (assoc-ref outputs "out"))
+                        (dtsdir "arch/arm64/boot/dts/synaptics"))
+                    (mkdir-p (string-append out "/lib/dtbs/synaptics"))
+                    (for-each
+                     (lambda (f)
+                       (copy-file (string-append dtsdir "/" f)
+                                  (string-append out "/lib/dtbs/synaptics/" f)))
+                     (list "sl2619-rdk.dtb"
+                           "sl261x-haier-panel-overlay.dtbo"
+                           "sl261x-ws-1080p-panel-overlay.dtbo"
+                           "sl261x-ws-panel-overlay.dtbo"
+                           "sl261x-lt9611-bridge-overlay.dtbo"
+                           "sl261x-nand-overlay.dtbo"))))))))))))
+
+;; Kernel variant with the guix initrd EMBEDDED (CONFIG_INITRAMFS_SOURCE).
+;; Rationale (board wrapper): this u-boot's android-ramdisk path hangs
+;; during the ramdisk copy (boot_ramdisk_high memmove, observed
+;; 2026-12-08); the vendor flow embeds an initramfs in the kernel, so we
+;; do the same.  The initrd is the guix initrd built from os.scm (mounts
+;; / = mmcblk0p13 and /gnu = mmcblk0p18, then loads gnu.load=<system>/boot).
+;; TODO: rebuild the initrd deterministically from os.scm instead of
+;; referencing the materialized store path below -- the current value is
+;; a board-specific guix store path and will not reproduce off-board.
+(define %sl26xx-board-initrd-path
+  "/gnu/store/2dj27q8slywj01hy9x4dqs634havdpmi-raw-initrd/initrd.cpio.gz")
+
+(define-public sl26xx-linux-board-initrd
+  (package
+   (inherit sl26xx-linux-board)
+   (arguments
+    (substitute-keyword-arguments
+        (package-arguments sl26xx-linux-board)
+      ((#:phases phases)
+       #~(modify-phases #$phases
+           (add-after 'configure 'embed-guix-initrd
+             (lambda* (#:key inputs #:allow-other-keys)
+               (let ((initrd
+                      #$(local-file %sl26xx-board-initrd-path "initrd.cpio.gz")))
+                 (invoke "scripts/config" "--set-str"
+                         "CONFIG_INITRAMFS_SOURCE" initrd)
+                 (invoke "make" "olddefconfig"))))))))))
 
 (define-public sl26xx-linux-base
   (let ((base (make-sl26xx-linux #:name "sl26xx-linux-base")))
