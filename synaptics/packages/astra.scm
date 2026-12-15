@@ -466,7 +466,7 @@ SoC) from the boot-u-boot astra scarthgap release ("
      ;; env var -- prepend gnu.load=<guix_once> to bootargs for THIS boot
      ;; only, then consume+saveenv (true one-shot).  Also the missing
      ;; <string.h> include in klamath_otp.c.  See CURRENT_STATE.md [#A.1].
-     (list (local-file "syna-boot-guix-once.patch")))))
+     (list (local-file "../patches/syna-boot-guix-once.patch")))))
 
 (define-public u-boot-klamath_suboot
   (sl26xx-u-boot "suboot"

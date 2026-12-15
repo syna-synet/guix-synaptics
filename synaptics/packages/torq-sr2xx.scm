@@ -72,7 +72,7 @@
       (name "torq-compiler-ws")
       (version (git-version "2.3.1" "0" commit))
       (home-page "https://github.com/synaptics-torq/torq-compiler")
-      ;; Local tarball of the pin WITH synaptics/0030-torq-runtime-
+      ;; Local tarball of the pin WITH patches/0030-torq-runtime-
       ;; rtos.patch applied (made from store checkout
       ;; hz0gczz6...-torq-compiler-2.3.1-0.b090bbd-checkout).  The
       ;; old git-fetch origin declared the PRE-patch nar as its sha256,
@@ -100,8 +100,8 @@ Zephyr applications.")
       (name "torq-iree-ws")
       (version (git-version "2.3.1" "0" commit))
       (home-page "https://github.com/synaptics-torq/iree")
-      ;; Local tarball of the pin WITH synaptics/0031-torq-iree-rtos-
-      ;; porting.patch applied (made from store checkout
+      ;; Local tarball of the pin WITH patches/0031-torq-iree-rtos-
+      ;; patch applied (made from store checkout
       ;; 4ws4zy99...-torq-iree-2.3.1-0.585aecc-checkout; the git-fetch
       ;; origin declared the unpatched tree's nar — same pre-patch sha
       ;; bug as torq-compiler-ws above).  sha256 of the staged tarball

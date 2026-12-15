@@ -259,7 +259,7 @@ the revision used by the Zephyr v4.4.0 manifest.")
          (sha256
           (base32 "1rhx2lh2haapd48fjl2hp0xivc314v3842xf9xqkpvmn8xp7nmj2"))
          (patches
-          (search-patches "synaptics/mcuboot-flash_map_syna.patch"))))
+          (search-patches "mcuboot-flash_map_syna.patch"))))
       (build-system zephyr-module-build-system)
       (arguments
        '(#:workspace-path "/bootloader/mcuboot"))
