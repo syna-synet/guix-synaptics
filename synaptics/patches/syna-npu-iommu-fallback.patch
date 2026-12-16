@@ -1,0 +1,27 @@
+--- a/src/torq_core_linux.c
++++ b/src/torq_core_linux.c
+@@ -1750,9 +1750,21 @@
+     /* get default dma domain of connected smmu */
+     torq_dev->default_domain = iommu_get_domain_for_dev(torq_dev->iommu_device);
+     if (!torq_dev->default_domain) {
+-        KLOGE("No default IOMMU domain found, check iommu config in dts");
+-        ret = -ENODEV;
+-        goto err_devfreq;
++        torq_dev->default_domain =
++            iommu_domain_alloc(torq_dev->iommu_device->bus);
++        if (!torq_dev->default_domain) {
++            KLOGE("Failed to allocate IOMMU domain");
++            ret = -ENOMEM;
++            goto err_devfreq;
++        }
++        ret = iommu_attach_device(torq_dev->default_domain,
++                                  torq_dev->iommu_device);
++        if (ret) {
++            KLOGE("Failed to attach IOMMU domain: %d", ret);
++            iommu_domain_free(torq_dev->default_domain);
++            torq_dev->default_domain = NULL;
++            goto err_devfreq;
++        }
+     }
+     init_completion(&torq_dev->job_completion);
+     torq_dev->interrupt_status = 0;

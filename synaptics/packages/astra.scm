@@ -561,7 +561,12 @@ module-only rebuilds.")
            #~(modify-phases %standard-phases
                (add-after 'unpack 'enter-hal-dir
                  (lambda _
-                   (chdir "runtime/torq_hw/hal/SL2610"))))))
+                   (chdir "runtime/torq_hw/hal/SL2610")))
+               (add-after 'enter-hal-dir 'iommu-domain-fallback
+                 (lambda _
+                   (invoke "patch" "-p1" "-i"
+                           #$(local-file
+                              "../patches/syna-npu-iommu-fallback.patch")))))))
     (synopsis "Synaptics NPU kernel driver (syna_npu.ko)")
     (description
      "The Synaptics NPU (Neural Signal Processing Unit) kernel driver
