@@ -334,6 +334,15 @@
     "CONFIG_IOMMU_SUPPORT=y"
     "CONFIG_ARM_SMMU_V3=y"
     "CONFIG_IOMMU_IO_PGTABLE=y"
+    ;; DMA heap support: the Torq NPU runtime allocates model buffers
+    ;; from /dev/dma_heap/system (cached) and /dev/dma_heap/system-cust-uncached
+    ;; (uncached).  CONFIG_DMABUF_HEAPS_SYSTEM provides the former; the
+    ;; Synaptics berlin-heaps driver (DT node syna,berlin-heaps at d00000)
+    ;; provides the custom uncached heap.
+    "CONFIG_DMABUF_HEAPS=y"
+    "CONFIG_DMABUF_HEAPS_SYSTEM=y"
+    "CONFIG_DMABUF_HEAPS_CMA=y"
+    "CONFIG_SYNAPTICS_DMABUF=y"
     ;; zram: compressed swap for this 2GB / no-swap board, so a memory
     ;; squeeze during builds degrades gracefully instead of OOM-hanging.
     ;; Built in (=y) so the device exists before any service runs; zram
