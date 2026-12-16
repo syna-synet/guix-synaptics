@@ -194,6 +194,13 @@ scripts and closed genx_img_v3 ELF.")
 (define %cmdline
   (string-append "net.ifnames=0 console=ttyS0,115200 rootwait "
                  "rootfstype=ext4 sysrq_always_enabled fsck.mode=skip"
+                 ;; Reboot ~10s after a kernel panic so a panic self-recovers
+                 ;; instead of hanging until a physical power cycle.  This has
+                 ;; to live here (the container cmdline) and not in the os's
+                 ;; kernel-arguments: the bootloader installer only forwards the
+                 ;; gnu.* bootcfg lines to the u-boot bootargs env, so other
+                 ;; kernel-arguments never reach the kernel.
+                 " panic=10"
                  " gnu.system=" %system-path
                  " gnu.load=" %system-path "/boot"))
 
