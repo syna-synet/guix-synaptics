@@ -303,6 +303,7 @@ scripts and closed genx_img_v3 ELF.")
           lz4
           python-wrapper
           genx-img-v3             ; FOSS GENX v3 signer (aarch64-native)
+          openssl                 ; mkbootimg needs it for sha hashing
           bash
           coreutils
           xxd))
