@@ -41,10 +41,16 @@
       #:phases
       #~(modify-phases %standard-phases
           (add-after 'install 'make-executable
-            (lambda* (#:key outputs #:allow-other-keys)
-              (chmod (string-append (assoc-ref outputs "out")
-                                    "/bin/genx_img_v3")
-                     #o755)))
+            (lambda* (#:key inputs outputs #:allow-other-keys)
+              (let ((out (assoc-ref outputs "out"))
+                    (openssl (assoc-ref inputs "openssl")))
+                (chmod (string-append out "/bin/genx_img_v3") #o755)
+                ;; Patch the script to use the absolute openssl path
+                ;; instead of relying on PATH (which may not be set
+                ;; when the script is invoked from a build sandbox).
+                (substitute* (string-append out "/bin/genx_img_v3")
+                  (((string-append "'openssl',"))
+                   (string-append "'" openssl "/bin/openssl',"))))))
           (add-after 'make-executable 'wrap-script
             (lambda* (#:key inputs outputs #:allow-other-keys)
               (let* ((out      (assoc-ref outputs "out"))
