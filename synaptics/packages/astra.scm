@@ -90,11 +90,13 @@
   #:use-module (gnu packages linux)
   #:use-module (guix build-system gnu)
   #:use-module (guix build-system linux-module)
+  #:use-module (guix gexp)
   #:use-module (guix git-download)
   #:use-module ((guix licenses) #:prefix license:)
   #:use-module (guix packages)
   #:use-module (guix utils)
   #:use-module (ice-9 format)  ; define*
+  #:use-module (synaptics packages torq)
 
   #:export (sl26xx-linux
             sl26xx-linux-board
@@ -103,7 +105,8 @@
             u-boot-klamath_suboot
             u-boot-klamath_usb_suboot
             u-boot-klamath_spi_suboot
-            drivers-synaptics))
+            drivers-synaptics
+            syna-npu))
 
 ;; Tags/branches in the Synaptics astra (scarthgap) release series.
 (define %sl26xx-release "scarthgap_6.12_v2.4.0")
@@ -503,3 +506,54 @@ drivers in-tree, so this package is provided for reference and for
 module-only rebuilds.")
     (home-page "https://github.com/synaptics-astra/linux_6_12-drivers-synaptics")
     (license license:gpl2)))  ; GPL-2.0 kernel driver tree (verified: SPDX in the tree Makefile + MODULE_LICENSE("GPL v2") in the sources)
+
+;; --------------------------------------------------------------------------
+;; syna-npu: the Synaptics NPU kernel driver (syna_npu.ko)
+;;
+;; Source: torq-compiler/runtime/torq_hw/hal/SL2610/ (GPL-2.0).
+;; We reuse the torq-compiler origin (no second download) and extract
+;; just the SL2610 HAL subdirectory via computed-file.
+;;
+;; The driver creates /dev/torq and matches the DT compatible
+;; "syna,npu" (the synpu node in sl2613.dtsi).  The torq runtime
+;; (torq-run-module, libdriver_torq_full.a) talks to it through
+;; ioctls defined in inc/torq_kernel_uapi.h.
+;;
+;; Built as a linux-module against sl26xx-linux: the vermagic matches
+;; by construction (same kernel package, same defconfig).
+;; --------------------------------------------------------------------------
+
+(define-public syna-npu
+  (package
+    (name "syna-npu")
+    (version "2.3.1")  ; matches torq-compiler version
+    (source (package-source torq-compiler))
+    (build-system linux-module-build-system)
+    (arguments
+     (list #:tests? #f
+           ;; Build against the BOARD kernel (sl261x_core_defconfig
+           ;; + board configs + DT blobs) — that's what's running
+           ;; on the SL2619 RDK.  vermagic must match.
+           #:linux sl26xx-linux-board
+           #:phases
+           #~(modify-phases %standard-phases
+               (add-after 'unpack 'enter-hal-dir
+                 (lambda _
+                   (chdir "runtime/torq_hw/hal/SL2610"))))))
+    (synopsis "Synaptics NPU kernel driver (syna_npu.ko)")
+    (description
+     "The Synaptics NPU (Neural Signal Processing Unit) kernel driver
+for the SL26xx (KLAMATH) SoC.  Builds @file{syna_npu.ko} from the
+Torq compiler's SL2610 HAL source (@file{runtime/torq_hw/hal/SL2610}).
+
+The driver registers a platform device matching the device-tree
+compatible @code{syna,npu} (the @file{synpu@f7600000} node), creates
+the character device @file{/dev/torq}, and exposes ioctls for network
+create/run/stop, LRAM read/write, DMA-buffer binding, and hardware
+info.  It manages NPU clock scaling via devfreq and resets.
+
+The Torq userspace runtime (@code{torq-run-module},
+@code{libdriver_torq_full.a}) communicates with the NPU through this
+driver.  Without it, models fall back to the CPU reference backend.")
+    (home-page "https://github.com/synaptics-torq/torq-compiler")
+    (license license:gpl2)))  ; GPL-2.0-only (SPDX in Makefile + source headers)
