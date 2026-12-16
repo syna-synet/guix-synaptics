@@ -713,6 +713,18 @@ Cflags: -I~a~%"
                          (string-append top "/runtime/tools/torq-run-module")
                          (string-append bin "/torq-run-module"))
                         (chmod (string-append bin "/torq-run-module") #o755)
+                        ;; vendor user-manual docs (same as the x86 build)
+                        (let ((docdir (string-append out "/share/doc/torq-compiler"))
+                              (srcdoc (string-append workdir
+                                                     "/source/doc/user-manual")))
+                          (when (file-exists? srcdoc)
+                            (mkdir-p docdir)
+                            (for-each
+                             (lambda (f)
+                               (when (string-suffix? ".md" (basename f))
+                                 (copy-file f (string-append docdir "/"
+                                                             (basename f)))))
+                             (find-files srcdoc))))
                         #t))))
                 '((replace 'build
            (lambda _
@@ -1034,6 +1046,19 @@ Cflags: -I~a~%"
                   (fix-rpaths (string-append root "/torq/_runtime_libs")
                               "$ORIGIN/../../iree/_runtime_libs"))
                 (list pydir release))
+               ;; --- vendor user-manual docs (doc/user-manual/*.md): the
+               ;; package's tools reference these (npu_driver.md, model_conversion.md,
+               ;; getting_started.md, ...); install them with the output.
+               (let ((docdir (string-append out "/share/doc/torq-compiler"))
+                     (srcdoc (string-append src "/doc/user-manual")))
+                 (when (file-exists? srcdoc)
+                   (mkdir-p docdir)
+                   (for-each
+                    (lambda (f)
+                      (when (string-suffix? ".md" (basename f))
+                        (copy-file f (string-append docdir "/"
+                                                    (basename f)))))
+                    (find-files srcdoc))))
                #t)))
                  )))))
     (native-inputs %torq-compiler-native-inputs)
