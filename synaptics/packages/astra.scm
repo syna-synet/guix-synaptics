@@ -111,21 +111,29 @@
 ;; Tags/branches in the Synaptics astra (scarthgap) release series.
 (define %sl26xx-release "scarthgap_6.12_v2.4.0")
 
+;; The current vendor release pins (meta-synaptics conf/syna-versions.conf,
+;; which match the torq-compiler scripts/kernel.gitlink + driver.gitlink
+;; pins -- the kernel the syna_npu driver is built against, and whose
+;; sl2613.dtsi carries the NPU clock-names (core/clk_high/clk_low) and
+;; the npu_opp_table OPP table the torq devfreq driver needs).
+(define %sl26xx-linux-revision "8745be9bc8b8efe8979dfe04c3a792e7f4c96657")
+(define %sl26xx-drivers-revision "09447a3b7a84489e7d3b92aee5017d7b9edecd67")
+
 (define %sl26xx-linux-source
   (origin
     (method git-fetch)
     (uri (git-reference
            (url "https://github.com/synaptics-astra/linux_6_12-main.git")
-           (commit %sl26xx-release)))
-    (sha256 (base32 "03p6pvy2v9xlmxwhc125b92q8rg7ba1520np3w5nq3gxj3hr7fpr"))))
+           (commit %sl26xx-linux-revision)))
+    (sha256 (base32 "1q7nsm9bs2bp247fb83z0c6xs0zcnxnh6ag6gmvci8sg4vflcfnq"))))
 
 (define %sl26xx-drivers-source
   (origin
     (method git-fetch)
     (uri (git-reference
            (url "https://github.com/synaptics-astra/linux_6_12-drivers-synaptics.git")
-           (commit %sl26xx-release)))
-    (sha256 (base32 "04xijq24d5h75f58lbz518i7apwbra2kdn42szfvr3kwa60xaaly"))))
+           (commit %sl26xx-drivers-revision)))
+    (sha256 (base32 "08n06jl0yhzy0rrzw8d6lrg49hjd0nz0yhrkdhznljmw320pypq5"))))
 
 (define %sl26xx-uboot-source
   (origin
@@ -137,7 +145,7 @@
     ;; via 'build -S'; computed from a depth-1 checkout minus .git).
     (sha256 (base32 "179p7a3xlcgl6agwdvi2r1szq6pqxqjm7yy4wbji14dc1si1lxh2"))))
 
-(define %sl26xx-kernel-version "6.12.62")  ; Makefile of the Synaptics tree @ scarthgap_6.12_v2.4.0 (verified 2026-11-29)
+(define %sl26xx-kernel-version "6.12.113")  ; Makefile of the Synaptics tree @ 8745be9b (v2.5-era release; the torq-pinned kernel)
 
 (define* (make-sl26xx-linux #:key (name "sl26xx-linux")
                             (defconfig "sl261x_defconfig")
