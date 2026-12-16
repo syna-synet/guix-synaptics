@@ -325,7 +325,15 @@
     ;; core FTDI_SIO depends on; set both so the driver is guaranteed
     ;; present regardless of the defconfig's USB_SERIAL state.
     "CONFIG_USB_SERIAL=y"
-    "CONFIG_USB_SERIAL_FTDI_SIO=y"))
+    "CONFIG_USB_SERIAL_FTDI_SIO=y"
+    ;; IOMMU (SMMU-v3) support: the syna_npu driver requires an IOMMU
+    ;; domain for DMA mapping (iommu_get_domain_for_dev).  The DT has
+    ;; an arm,smmu-v3 node at f7800000 (status okay) and the synpu node
+    ;; references it via the iommus property.  Without the driver the
+    ;; NPU probe fails after devfreq init with "No default IOMMU domain".
+    "CONFIG_IOMMU_SUPPORT=y"
+    "CONFIG_ARM_SMMU_V3=y"
+    "CONFIG_IOMMU_IO_PGTABLE=y"))
 
 ;; The kernel the SL2619 guix board actually runs (the board wrapper
 ;; astra.scm's %astra-linux).  NOTE: this uses sl261x_core_defconfig,
