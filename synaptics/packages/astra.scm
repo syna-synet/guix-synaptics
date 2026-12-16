@@ -333,7 +333,13 @@
     ;; NPU probe fails after devfreq init with "No default IOMMU domain".
     "CONFIG_IOMMU_SUPPORT=y"
     "CONFIG_ARM_SMMU_V3=y"
-    "CONFIG_IOMMU_IO_PGTABLE=y"))
+    "CONFIG_IOMMU_IO_PGTABLE=y"
+    ;; zram: compressed swap for this 2GB / no-swap board, so a memory
+    ;; squeeze during builds degrades gracefully instead of OOM-hanging.
+    ;; Built in (=y) so the device exists before any service runs; zram
+    ;; uses zsmalloc for its backing allocations.
+    "CONFIG_ZRAM=y"
+    "CONFIG_ZSMALLOC=y"))
 
 ;; The kernel the SL2619 guix board actually runs (the board wrapper
 ;; astra.scm's %astra-linux).  NOTE: this uses sl261x_core_defconfig,
