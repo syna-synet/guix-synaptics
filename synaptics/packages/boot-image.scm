@@ -340,7 +340,7 @@ the guix-built kernel with embedded guix initrd.")
               (define keys
                 (string-append (assoc-ref %build-inputs "syna-keys")
                                "/keys/chip/klamath/A0"))
-              (define glibc (assoc-ref %build-inputs "glibc"))
+              (define genx (assoc-ref %build-inputs "genx-img-v3"))
               (define py (assoc-ref %build-inputs "python-wrapper"))
               (define bash-bin (assoc-ref %build-inputs "bash"))
               (define coreutils (assoc-ref %build-inputs "coreutils"))
@@ -366,42 +366,26 @@ the guix-built kernel with embedded guix initrd.")
                       "0x00000000" "0x00000000"
                       "0x00600000" "0x00600000")
 
-              ;; 3. genx_img_v3 is a closed x86-64 ELF needing /lib64;
-              ;;    run it through the store glibc loader via a shim.
-              (mkdir-p "wrap")
-              (call-with-output-file "wrap/genx_img_v3"
-                (lambda (port)
-                  (display (string-append "#!" bash-bin "/bin/bash\n")
-                           port)
-                  (display "exec " port)
-                  (display (string-append
-                            glibc "/lib/ld-linux-x86-64.so.2") port)
-                  (display " --library-path " port)
-                  (display (string-append glibc "/lib") port)
-                  (display " " port)
-                  (display (string-append
-                            tools "/libexec/syna/genx_img_v3") port)
-                  (display " \"$@\"\n" port)))
-              (chmod "wrap/genx_img_v3" #o755)
-              (setenv "PATH"
-                      (string-append (getcwd) "/wrap:" (getenv "PATH")))
+              ;; 3. sign with the FOSS GENX v3 signer (genx-img-v3, ECDSA
+              ;;    P-521).  This replaces the closed x86-64 genx_img_v3
+              ;;    ELF + the gen_x_secure_image orchestrator + the host
+              ;;    glibc loader shim with tango's pure-Python
+              ;;    reimplementation, which runs natively on aarch64 -- so
+              ;;    the whole bl build is FOSS and board-native.  UBOOT
+              ;;    (0x00020017) is the type2 image type the closed
+              ;;    BOOT_LOADER type maps to.  Same klamath A0 REE dev key
+              ;;    as the kernel container.
+              (invoke (string-append genx "/bin/genx_img_v3")
+                      "--noenc" "-t" "UBOOT"
+                      "-n" (string-append keys
+                           "/generic/ree/K1_C.EC521.priv.pem")
+                      "-s" "0x0" "-r" "0x0"
+                      "-x" "in_bl_extras.bin"
+                      "-l" "0x0"
+                      "-i" "uboot_raw.bin"
+                      "-o" "bl_en.bin")
 
-              ;; 4. sign with the public klamath dev keys (genx_v3,
-              ;;    BOOT_LOADER image type)
-              (invoke (string-append py "/bin/python")
-                      (string-append tools
-                         "/libexec/syna/gen_x_secure_image")
-                      "--chip-name=klamath" "--chip-rev=A0"
-                      "--img_type=BOOT_LOADER" "--key_type=ree"
-                      "--length=0x0" "--extras=in_bl_extras.bin"
-                      (string-append "--workdir-security-tools="
-                                     (getcwd) "/wrap")
-                      (string-append "--workdir-security-keys=" keys)
-                      "--tool-version=genx_v3"
-                      "--in_payload=uboot_raw.bin"
-                      "--out_store=bl_en.bin")
-
-              ;; 5. keep the uncompressed bl.subimg (for dd-to-partition)
+              ;; 4. keep the uncompressed bl.subimg (for dd-to-partition)
               ;; and the gzipped bl.subimg.gz (the flashable image).
               (call-with-output-file (string-append out "/bl.subimg")
                 (lambda (out-port)
@@ -412,15 +396,16 @@ the guix-built kernel with embedded guix initrd.")
                       "bl_en.bin")
               (rename-file "bl_en.bin.gz"
                            (string-append out "/bl.subimg.gz")))))
-   ;; The u-boot binary + keys + signer scripts are DATA (aarch64 u-boot,
-   ;; keys); the signer ELFs/python/glibc are HOST tools => native-inputs.
+   ;; The u-boot binary + keys are DATA (aarch64 u-boot, keys); the
+   ;; signer scripts/python are HOST tools => native-inputs.  No host
+   ;; glibc needed: the FOSS signer is pure Python (board-native).
    (inputs
     (list u-boot-klamath_suboot   ; the SU-Boot u-boot (data)
           %syna-keys))            ; signing keys (data)
    (native-inputs
-    (list %syna-tools             ; in_extras/gen_x_secure_image (host)
+    (list %syna-tools             ; in_extras.py (host)
+          genx-img-v3             ; FOSS GENX v3 signer (aarch64-native)
           python-wrapper
-          glibc                   ; host x86_64 glibc for the loader shim
           bash
           coreutils
           gzip))
@@ -442,18 +427,16 @@ around the guix-built u-boot-klamath_suboot.")
 ;; WARNING: the installer writes the LIVE bootloader partitions
 ;; (bl_a=/dev/mmcblk0p7, bl_b=/dev/mmcblk0p9 on KLAMATH).  A bad write
 ;; bricks the board (the ROM/SM loads bl after secure-boot verify).
-;; It writes BOTH slots so the A/B bootctrl failsafe still has a good
-;; image; still, treat reconfigure-on-board as a deliberate act.
-;; INTERIM (see CURRENT_STATE.md / AGENTS.md [#C]): the closed genx_img_v3
-;; signer is x86-64-only, so bl.subimg was built on the x86_64 host (from
-;; the guix u-boot-klamath_suboot package + syna-boot-guix-once.patch; its
-;; u-boot binary is verified to boot on bl_b) and imported into the board
-;; store.  local-file re-stores it as a declared dependency of the
-;; bootloader package (a plain store-path string would be invisible to the
-;; build sandbox).
-(define %imported-bl-subimg
-  (local-file "/gnu/november/bl-current.subimg"
-              "bl.subimg"))
+;; It writes BOTH slots (bl_a AND bl_b) with the SAME image, so there is
+;; NO fallback slot: a bl the TEE rejects bricks the board.  Verify the
+;; from-source bl is well-formed (payload/type/extras/signature) BEFORE
+;; reconfiguring; treat reconfigure-on-board as a deliberate act.
+;;
+;; bl.subimg is now built FROM SOURCE by %sl26xx-bootloader-image (guix
+;; u-boot-klamath_suboot + the FOSS genx-img-v3 signer, board-native) --
+;; no more imported closed-signer binary.  (Historically an INTERIM
+;; local-file import, because the closed genx_img_v3 signer was x86-64-only
+;; and could not run on the aarch64 board.)
 
 (define* (sl26xx-bootloader #:key container)
   (package
@@ -467,13 +450,14 @@ around the guix-built u-boot-klamath_suboot.")
           #~(begin
               (use-modules (guix build utils))
               (mkdir-p #$output)
-              (copy-file #$%imported-bl-subimg
+              (copy-file #$(file-append %sl26xx-bootloader-image
+                                        "/bl.subimg")
                          (string-append #$output "/bl.subimg"))
               ;; The os kernel-container (boot.subimg); the installer
               ;; flashes it to the INACTIVE boot slot (A/B failover).
               (copy-file #$(file-append container "/boot.subimg")
                          (string-append #$output "/boot.subimg")))))
-   (inputs (list container))
+   (inputs (list container %sl26xx-bootloader-image))
    (home-page #f)
    (synopsis "Signed SL26XX SU-Boot bootloader image (bl.subimg)")
    (description
@@ -488,52 +472,55 @@ object can install it to bl_a/bl_b on reconfigure.")
   ;; returns #~(lambda ...)).  A plain procedure raises "invalid
   ;; G-expression input".
   #~(lambda (bootloader device target)
-      ;; Write the signed bl.subimg carried by BOOTLOADER to the bl_a/bl_b
-      ;; eMMC partitions of DEVICE (e.g. /dev/mmcblk0).  KLAMATH layout:
-      ;; bl_a = <device>p7, bl_b = <device>p9.  Both slots are written so
-      ;; the A/B bootctrl keeps a good failsafe image.
-      (let ((bl (string-append bootloader "/bl.subimg")))
-        (format #t "installing SL26XX bootloader (~a) to bl_a/bl_b of ~a~%"
-                bl device)
-        (copy-file bl (string-append device "p7"))
-        (copy-file bl (string-append device "p9"))
-        ;; make sure the kernel re-reads the partition table / revalidates
-        (catch #t
-          (lambda () (system* "blockdev" "--rereadpt" device))
-          (lambda args #t))
-        ;; Flash the os kernel-container (boot.subimg, carried in the
-        ;; bootloader package) to the INACTIVE boot slot -- A/B: leave the
-        ;; running system's container untouched.  The active slot is the
-        ;; one whose rootfs is mounted at / (rootfs_a=p12 -> slot a,
-        ;; rootfs_b=p13 -> slot b; u-boot+kernel share the bootctrl flag);
-        ;; write the OTHER boot slot (boot_a=p10, boot_b=p11).
-        (let ((boot-img (string-append bootloader "/boot.subimg")))
-          (let ((inactive
-                 (catch #t
-                   (lambda ()
-                     (with-input-from-file "/proc/mounts"
-                       (lambda ()
-                         (let lp ((line (read-line)))
-                           (cond
-                             ((eof-object? line) #f)
-                             ((and (string-contains line
-                                                    (string-append device "p13"))
-                                   (string-contains line " / "))
-                              "p10")  ; active b -> inactive boot_a
-                             ((and (string-contains line
-                                                    (string-append device "p12"))
-                                   (string-contains line " / "))
-                              "p11")  ; active a -> inactive boot_b
-                             (else (lp (read-line))))))))
-                   (lambda args #f))))
-            (if (and inactive (file-exists? boot-img))
-                (begin
-                  (format #t "installing SL26XX kernel container to ~a of ~a~%"
-                          inactive device)
-                  (copy-file boot-img (string-append device inactive)))
-                (format (current-error-port)
-                        "warning: cannot determine inactive A/B boot slot; "
-                        "skipping kernel-container flash~%"))))
+      ;; Write the signed bl.subimg AND the os kernel-container
+      ;; (boot.subimg), both carried by BOOTLOADER, to the INACTIVE A/B
+      ;; slot of DEVICE (e.g. /dev/mmcblk0) -- leaving the ACTIVE slot's
+      ;; images untouched as the failsafe.  KLAMATH layout (the slots
+      ;; share the bootctrl flag): slot a = bl_a p7 + boot_a p10 +
+      ;; rootfs_a p12; slot b = bl_b p9 + boot_b p11 + rootfs_b p13.  The
+      ;; active slot is the one whose rootfs is mounted at /.  Writing ONLY
+      ;; the inactive slot is essential: a bl the TEE rejects would brick
+      ;; the board if it overwrote both slots (no fallback).
+      (let ((bl (string-append bootloader "/bl.subimg"))
+            (boot-img (string-append bootloader "/boot.subimg")))
+        (let ((inactive
+               (catch #t
+                 (lambda ()
+                   (with-input-from-file "/proc/mounts"
+                     (lambda ()
+                       (let lp ((line (read-line)))
+                         (cond
+                          ((eof-object? line) #f)
+                          ((and (string-contains line
+                                                 (string-append device "p13"))
+                                (string-contains line " / "))
+                           "a")  ; active b -> inactive slot a
+                          ((and (string-contains line
+                                                 (string-append device "p12"))
+                                (string-contains line " / "))
+                           "b")  ; active a -> inactive slot b
+                          (else (lp (read-line))))))))
+                 (lambda args #f))))
+          (if inactive
+              (let ((bl-part
+                     (string-append device
+                                    (if (string=? inactive "a") "p7" "p9")))
+                    (boot-part
+                     (string-append device
+                                    (if (string=? inactive "a") "p10" "p11"))))
+                (format #t "installing SL26XX bootloader to inactive slot ~a (~a) of ~a~%"
+                        inactive bl-part device)
+                (copy-file bl bl-part)
+                (format #t "installing SL26XX kernel container to ~a of ~a~%"
+                        boot-part device)
+                (copy-file boot-img boot-part)
+                ;; make sure the kernel re-reads the partition table / revalidates
+                (catch #t
+                  (lambda () (system* "blockdev" "--rereadpt" device))
+                  (lambda args #t)))
+              (format (current-error-port)
+                      "warning: cannot determine inactive A/B slot; skipping "
+                      "bootloader + kernel-container flash~%")))
         ;; Make THIS system the default boot: the bootcfg file (installed
         ;; by install-boot-config just before this runs) holds the boot
         ;; menu-entry's kernel arguments, one per line; feed the gnu.*
