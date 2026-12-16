@@ -545,7 +545,33 @@ object can install it to bl_a/bl_b on reconfigure.")
                 ;; make sure the kernel re-reads the partition table / revalidates
                 (catch #t
                   (lambda () (system* "blockdev" "--rereadpt" device))
-                  (lambda args #t)))
+                  (lambda args #t))
+                ;; Flip the bootctrl so the slot we just wrote is the first
+                ;; boot target next time (the set_active_slot equivalent,
+                ;; AGENTS.md "miscelaneous update" bullet 5).  It lives inside
+                ;; (if inactive ...) so it runs ONLY when we actually flashed
+                ;; bl+container: a --no-bootloader reconfigure or a skipped
+                ;; flash leaves the bootctrl untouched.  Null-safe
+                ;; read-modify-write of the 32-byte misc_boot_ctrl_t at
+                ;; misc(p17)+0x1000 via dd|od|awk(printf "%c")|dd: set the
+                ;; written slot to {succ=0,pri=15,tries=2} and cap the other
+                ;; slot's priority at 14 (fastboot_syna.c set_active_slot).
+                (let ((ts (if (string=? inactive "a") 0 1)))
+                  (format #t "flipping bootctrl to slot ~a (idx ~a) for next boot~%"
+                          inactive ts)
+                  (system* "sh" "-c"
+                           (string-append
+                            "dd if=" device
+                            "p17 bs=1 skip=4096 count=32 status=none 2>/dev/null"
+                            " | od -An -tu1"
+                            " | awk '{for(i=1;i<=NF;i++)b[n++]=$i+0}"
+                            " END{t=" ts ";base=6+t*5;"
+                            " b[base+2]=0;b[base]=15;b[base+1]=2;"
+                            " o=6+(1-t)*5;if(b[o]>=15)b[o]=14;"
+                            " for(i=0;i<n;i++)printf \"%c\",b[i];}'"
+                            " | dd of=" device
+                            "p17 bs=1 seek=4096 conv=notrunc status=none"
+                            " 2>/dev/null"))))
               (format (current-error-port)
                       "warning: cannot determine inactive A/B slot; skipping "
                       "bootloader + kernel-container flash~%")))
