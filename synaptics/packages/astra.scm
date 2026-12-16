@@ -308,7 +308,13 @@
     "CONFIG_NET_NS=y"
     "CONFIG_IPC_NS=y"
     "CONFIG_UTS_NS=y"
-    "CONFIG_CGROUPS=y"))
+    "CONFIG_CGROUPS=y"
+    ;; FTDI USB-serial adapter support, built IN (not a module) so the
+    ;; adapter is available from first boot.  CONFIG_USB_SERIAL is the
+    ;; core FTDI_SIO depends on; set both so the driver is guaranteed
+    ;; present regardless of the defconfig's USB_SERIAL state.
+    "CONFIG_USB_SERIAL=y"
+    "CONFIG_USB_SERIAL_FTDI_SIO=y"))
 
 ;; The kernel the SL2619 guix board actually runs (the board wrapper
 ;; astra.scm's %astra-linux).  NOTE: this uses sl261x_core_defconfig,
