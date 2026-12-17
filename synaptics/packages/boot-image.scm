@@ -490,44 +490,39 @@ object can install it to bl_a/bl_b on reconfigure.")
       ;; the inactive slot is essential: a bl the TEE rejects would brick
       ;; the board if it overwrote both slots (no fallback).
       (let ((bl (string-append bootloader "/bl.subimg"))
-            (boot-img (string-append bootloader "/boot.subimg"))
-            (bc-tmp "/tmp/.sl26xx-bootctrl"))
+            (boot-img (string-append bootloader "/boot.subimg")))
         (let ((inactive
                (catch #t
                  (lambda ()
                    ;; Determine the inactive slot from the bootctrl rather
                    ;; than /proc/mounts: the rootfs is being merged to a
                    ;; single partition, so the mount point no longer
-                   ;; reveals the slot.  dd|od the 16 bytes at
-                   ;; misc+0x1000 into decimal text -- the installer gexp
-                   ;; has no binary-io procs (read-byte is unbound) -- and
-                   ;; flash the lower-priority slot.  misc_boot_ctrl_t
+                   ;; reveals the slot.  This installer runs OUTSIDE the
+                   ;; guix-daemon sandbox with raw device access and already
+                   ;; imports (ice-9 binary-ports), so read the 16 bytes at
+                   ;; misc(p17)+0x1000 directly with get-u8/seek -- robust
+                   ;; where shelling out to dd|od was not.  misc_boot_ctrl_t
                    ;; (fastboot_syna.c): +0 u32 magic 0x42424100 (LE), +4
                    ;; version, +5 recovery_tries, +6 slot_a priority, +11
                    ;; slot_b priority; get_current_slot boots the higher
-                   ;; priority, so we write the other one.
-                   (system* "sh" "-c"
-                            (string-append
-                             "dd if=" device
-                             "p17 bs=1 skip=4096 count=16 status=none"
-                             " 2>/dev/null | od -An -tu1 >" bc-tmp))
-                   (let ((n
-                          (with-input-from-file bc-tmp
-                            (lambda ()
-                              (map string->number
-                                   (string-tokenize (read-line)))))))
-                     (catch #t
-                       (lambda () (delete-file bc-tmp))
-                       (lambda args #f))
-                     (and (= (length n) 16)
-                          (= (+ (list-ref n 0)
-                                (* (list-ref n 1) 256)
-                                (* (list-ref n 2) 65536)
-                                (* (list-ref n 3) 16777216))
-                             #x42424100)
-                          (if (> (list-ref n 11) (list-ref n 6))
-                              "a"    ; active b -> inactive slot a
-                              "b"))))       ; active a -> inactive slot b
+                   ;; priority, so we flash the other one.
+                   (call-with-input-file (string-append device "p17")
+                     (lambda (p)
+                       (seek p 4096 0)
+                       (let ((b
+                              (let lp ((n 16) (acc '()))
+                                (if (= n 0) (reverse acc)
+                                    (lp (- n 1)
+                                        (cons (get-u8 p) acc))))))
+                         (and (= (length b) 16)
+                              (= (+ (list-ref b 0)
+                                    (* (list-ref b 1) 256)
+                                    (* (list-ref b 2) 65536)
+                                    (* (list-ref b 3) 16777216))
+                                 #x42424100)
+                              (if (> (list-ref b 11) (list-ref b 6))
+                                  "a"    ; active b -> inactive slot a
+                                  "b"))))))
                  (lambda args #f))))
           (if inactive
               (let ((bl-part
